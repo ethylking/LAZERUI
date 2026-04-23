@@ -412,7 +412,7 @@ class Spectramaker:
             self.energymeter.refresh()
             while True:
                 currrent_energy = self.energymeter.get_average_energy(20)
-                if currrent_energy > 0 and currrent_energy < energy_limit * 0.2:
+                if currrent_energy >= 0 and currrent_energy < energy_limit * 0.2:
                     z_step = 200
                     print("Ищем, ", z_step)
                 if currrent_energy > energy_limit * 0.2 and currrent_energy < energy_limit * 0.5:
@@ -433,8 +433,9 @@ class Spectramaker:
 
         if (abs(diff_wavelength) > 0.1):
             self.go_to_wavelength_by_motor(wavelength, energy_limit)
+        return z_step
 
-    def get_spectrum_by_motor(self, **kwargs) -> None:
+    def get_spectrum_by_motor(self, thread = None, **kwargs) -> None:
         wavelength_min = kwargs.get('wavelength_min', 0)
         wavelength_max = kwargs.get('wavelength_max', 0)
         average_count = kwargs.get('average_count', 100)
@@ -463,6 +464,20 @@ class Spectramaker:
             wavelength_cur += wavelength_step
             time.sleep(1)
             wavelength = self.get_average_wavelength()
+            if wavelength + wavelength_step >= 633 and  wavelength - wavelength_step <= 633:
+                print("вызвана пауза")
+                if thread:
+                    print("ставим на паузу поток")
+                    thread.pause()
+                    thread.pause_requested.emit("Достигнут диапазон 315 нм. Передвиньте зеркало и нажмите 'Продолжить'.")
+                    thread.mutex.lock()
+                    print("поставили на паузу поток")
+                    while thread.paused:
+                        thread.condition.wait(thread.mutex)
+                    thread.mutex.unlock()
+                    energy_limit = energy_limit * 0.9
+                    self.motor.go_relative(2, -z_step)
+                    print("убрали с паузы")
             self.oscilloscope.run_acquision()
             time.sleep(count / self.frequency + 1.5) # частота лазера, обычно 10 Гц
             self.oscilloscope.save_file(f'{dropboxFolder}\\{str(wavelength)[:7]}.txt')
@@ -471,7 +486,7 @@ class Spectramaker:
             if(inspect_energy != 0):
                 res_file.write(f'{wavelength_str}\t{energy}\n')
             print('got on ', wavelength)
-            self.go_to_wavelength_by_motor(wavelength_cur, energy_limit)
+            z_step = self.go_to_wavelength_by_motor(wavelength_cur, energy_limit)
             time.sleep(2)
         res_file.close()
 

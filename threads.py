@@ -1,10 +1,12 @@
-from PyQt6.QtCore import pyqtSignal, QThread
+from PyQt6.QtCore import pyqtSignal, QThread, QMutex, QWaitCondition
 import contextlib
 import time
 from PyQt6.QtWidgets import QMessageBox
 from data_processor import DataProcessor
 import spectramaker as sm
 import os
+import libraries
+
 
 class GenericThread(QThread):
     finished_signal = pyqtSignal(object)
@@ -28,19 +30,35 @@ class ExperimentThread(QThread):
     finished_signal = pyqtSignal()
     progress_signal = pyqtSignal(str)
     error_signal = pyqtSignal(str)
+    pause_requested = pyqtSignal(str)
     
     def __init__(self, sm, experiment_type, **kwargs):
         super().__init__()
         self.sm = sm
         self.experiment_type = experiment_type
         self.kwargs = kwargs
+
+        self.mutex = QMutex()
+        self.condition = QWaitCondition()
+        self.paused = False
+
+    def pause(self):
+        self.mutex.lock()
+        self.paused = True
+        self.mutex.unlock()
+        
+    def resume(self):
+        self.mutex.lock()
+        self.paused = False
+        self.condition.wakeAll()
+        self.mutex.unlock()
         
     def run(self):
         try:
             if self.experiment_type == "spectrum":
                 self.progress_signal.emit("Начало измерения спектра...")
                 if self.kwargs.get('use_opo', False):
-                    self.sm.get_spectrum_by_motor(**self.kwargs)
+                    self.sm.get_spectrum_by_motor(thread = self,**self.kwargs)
                 else:
                     self.sm.get_spectrum(**self.kwargs)
                     

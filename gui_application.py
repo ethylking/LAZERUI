@@ -1,4 +1,4 @@
-from PyQt6.QtWidgets import QMainWindow, QApplication
+from PyQt6.QtWidgets import QMainWindow, QApplication, QMessageBox
 from PyQt6 import QtWidgets, uic, QtCore
 from PyQt6.QtCore import QObject, QThread, pyqtSignal
 import sys
@@ -439,8 +439,27 @@ class MainWindow(QMainWindow, Design):
         self.experiment_thread.finished_signal.connect(self.on_experiment_finished)
         self.experiment_thread.progress_signal.connect(self.warningWindowLineEdit.setText)
         self.experiment_thread.error_signal.connect(self.on_experiment_error)
+        self.experiment_thread.pause_requested.connect(self.on_pause_requested)
         self.experiment_thread.start()
 
+    def on_pause_requested(self, message):
+        print("on_pause_requested вызван")
+        reply = QMessageBox.question(
+            self,
+            "Пауза",
+            message,
+            QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel
+        )
+        if reply == QMessageBox.StandardButton.Ok:
+            print("нажато OK, вызываем resume")
+            self.experiment_thread.resume()
+        else:
+            print("нажато Cancel")
+            self.experiment_thread.terminate()
+            self.experiment_thread.wait()
+            self.warningWindowLineEdit.setText("Эксперимент прерван пользователем")
+            self.on_experiment_finished()
+            
     @pyqtSlot()
     def get_energy(self) -> None:
         if not self.sm.printer.is_connected:
