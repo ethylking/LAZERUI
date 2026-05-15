@@ -67,6 +67,12 @@ class MainWindow(QMainWindow, Design):
         self.wavelengths = []  
         self.intensities = []
         self.current_thread = None
+        self.current_button = None
+
+        self.current_thread = None
+        self.experiment_thread = None
+        self.file_processing_thread = None
+        self.current_button = None  
 
     def _init_ui_components(self):
         self.wavemeterConnectButton = self.wavemeterConnectButton
@@ -141,6 +147,10 @@ class MainWindow(QMainWindow, Design):
         self.setMaximumSize(1800, 800)
         self.timer.start(1000)
         self.refreshRateSpinBox.setValue(self.timer.interval())
+
+        # self.connection_check_timer = QtCore.QTimer(self)
+        # self.connection_check_timer.timeout.connect(self.check_connections)
+        # self.connection_check_timer.start(2000) 
         
         self.progressBar = QtWidgets.QProgressBar()
         self.progressBar.setVisible(False)
@@ -149,6 +159,40 @@ class MainWindow(QMainWindow, Design):
         self.cancelButton.setVisible(False)
         
         self.spinboxes_limits_init()
+
+
+    #def check_connections(self):
+        # print("check_connections called")
+        # if self.sm.wavemeter.is_connected:
+        #     if not self.sm.wavemeter.is_alive():
+        #         self.sm.wavemeter.is_connected = False
+        #         self.wavemeterConnectButton.setStyleSheet("background-color: red;")
+        #         self.warningWindowLineEdit.setText("Потеряна связь с измерителем длины волны!")
+
+        # if self.sm.energymeter.is_connected:
+        #     if not self.sm.energymeter.is_alive():
+        #         self.sm.energymeter.is_connected = False
+        #         self.energymeterConnectButton.setStyleSheet("background-color: red;")
+        #         self.warningWindowLineEdit.setText("Потеряна связь с энергомером!")
+
+        # if self.sm.printer.is_connected:
+        #     if not self.sm.printer.is_alive():
+        #         self.sm.printer.is_connected = False
+        #         self.motorConnectButton.setStyleSheet("background-color: red;")
+        #         self.warningWindowLineEdit.setText("Потеряна связь с мотором 1!")
+
+        # if self.sm.motor.is_connected:
+        #     if not self.sm.motor.is_alive():
+        #         self.sm.motor.is_connected = False
+        #         self.motorConnectButtonSecond.setStyleSheet("background-color: red;")
+        #         self.warningWindowLineEdit.setText("Потеряна связь с мотором 2!")
+
+        # if self.sm.oscilloscope.is_connected:
+        #     if not self.sm.oscilloscope.is_alive():
+        #         self.sm.oscilloscope.is_connected = False
+        #         self.oscilloscopeConnectButton.setStyleSheet("background-color: red;")
+        #         self.warningWindowLineEdit.setText("Потеряна связь с осциллографом!")
+
 
     def _setup_plots(self):
         self.oscilloscopePlotWidget.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, 
@@ -264,6 +308,7 @@ class MainWindow(QMainWindow, Design):
     def start_thread(self, target_function, *args, button=None, progress_message="Выполнение..."):
         if button:
             button.setEnabled(False)
+            self.current_button = button
             
         self.progressBar.setVisible(True)
         self.progressBar.setRange(0, 0)
@@ -285,6 +330,8 @@ class MainWindow(QMainWindow, Design):
         self.cancelButton.setVisible(False)
         if button:
             button.setEnabled(True)
+        self.current_button = None
+        self.current_thread = None
         self.warningWindowLineEdit.setText(f"Ошибка: {error_message}")
 
     def on_thread_finished(self, result, button, method_name):
@@ -293,6 +340,8 @@ class MainWindow(QMainWindow, Design):
         
         if button:
             button.setEnabled(True)
+        self.current_button = None
+        self.current_thread = None
             
         if result:
             self.warningWindowLineEdit.setText(str(result))
@@ -418,8 +467,13 @@ class MainWindow(QMainWindow, Design):
         if not self.filenameLineEdit.text():
             self.warningWindowLineEdit.setText("Пустое имя файла!")
             return
+        if self.experiment_thread and self.experiment_thread.isRunning():
+            self.warningWindowLineEdit.setText("Эксперимент уже выполняется")
+            return
+
 
         self.getSpectrumPushButton.setEnabled(False)
+        self.getEnergyProfilePushButton.setEnabled(False)
         self.progressBar.setVisible(True)
         self.progressBar.setRange(0, 0)  
         self.cancelButton.setVisible(True)
@@ -503,6 +557,9 @@ class MainWindow(QMainWindow, Design):
                     self.warningWindowLineEdit.setText("Укажите корректный путь к папке!")
                     return
                 self.current_folder_path = folder_path
+            if self.file_processing_thread and self.file_processing_thread.isRunning():
+                self.warningWindowLineEdit.setText("Обработка файлов уже выполняется")
+                return
 
             left_bound = self.leftBoundarySpinBox.value()
             right_bound = self.rightBoundarySpinBox.value()
@@ -532,9 +589,9 @@ class MainWindow(QMainWindow, Design):
     @pyqtSlot()
     def on_experiment_finished(self):
         self.progressBar.setVisible(False)
-        self.getSpectrumPushButton.setEnabled(True)
-        self.getEnergyProfilePushButton.setEnabled(True)
         self.cancelButton.setVisible(False)
+        self._enable_experiment_buttons()
+        self.experiment_thread = None
         self.warningWindowLineEdit.setText("Эксперимент завершён!")
 
     @pyqtSlot(list, list)
@@ -542,6 +599,7 @@ class MainWindow(QMainWindow, Design):
         self.progressBar.setVisible(False)
         self.plotFullSpectrumButton.setEnabled(True)
         self.cancelButton.setVisible(False)
+        self.file_processing_thread = None
         
         if wavelengths and intensities:
             self.intensityCurve.setData(wavelengths, intensities)
@@ -554,10 +612,9 @@ class MainWindow(QMainWindow, Design):
     @pyqtSlot(str)
     def on_experiment_error(self, error_message):
         self.progressBar.setVisible(False)
-        self.getSpectrumPushButton.setEnabled(True)
-        self.getEnergyProfilePushButton.setEnabled(True)
-        self.plotFullSpectrumButton.setEnabled(True)
         self.cancelButton.setVisible(False)
+        self._enable_experiment_buttons()
+        self.experiment_thread = None
         self.warningWindowLineEdit.setText(f"Ошибка: {error_message}")
 
     @pyqtSlot()
@@ -565,9 +622,30 @@ class MainWindow(QMainWindow, Design):
         if self.current_thread and self.current_thread.isRunning():
             self.current_thread.terminate()
             self.current_thread.wait()
+            if self.current_button:
+                self.current_button.setEnabled(True)
+                self.current_button = None
+            self.current_thread = None
+
+        if self.experiment_thread and self.experiment_thread.isRunning():
+            self.experiment_thread.terminate()
+            self.experiment_thread.wait()
+            self._enable_experiment_buttons()
+            self.experiment_thread = None
+
+        if self.file_processing_thread and self.file_processing_thread.isRunning():
+            self.file_processing_thread.terminate()
+            self.file_processing_thread.wait()
+            self.plotFullSpectrumButton.setEnabled(True)
+            self.file_processing_thread = None
+
         self.progressBar.setVisible(False)
         self.cancelButton.setVisible(False)
         self.warningWindowLineEdit.setText("Операция отменена")
+
+    def _enable_experiment_buttons(self):
+        self.getSpectrumPushButton.setEnabled(True)
+        self.getEnergyProfilePushButton.setEnabled(True)
 
     def update_spectrum_display(self, x_data, y_data, wavelength):
         self.oscilloscopeCurve.setData(x_data, y_data)

@@ -4,7 +4,7 @@ from printer_controller import PrinterController
 
 class Spectramaker:
     def __init__(self):
-        self.printer: PrinterController = PrinterController("COM3", 115200, 1)
+        self.printer: PrinterController = PrinterController("COM8", 115200, 1)
         self.wavemeter: Wavemeter = Wavemeter()
         self.energymeter: Energiser = Energiser()
         self.oscilloscope: Oscilloscope = Oscilloscope()
@@ -153,7 +153,7 @@ class Spectramaker:
         target_steps_2 = 0
         found_current = False
         found_target = False
-        while (abs(wavelength_goal - current_wavelength) > 0.005):
+        while (abs(wavelength_goal - current_wavelength) > 0.01):
             for wavelength_val, steps_1, steps_2 in calibration_data:
                 if abs(wavelength_val - current_wavelength) < 0.001:
                     current_steps_1 = steps_1

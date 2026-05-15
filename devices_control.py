@@ -9,10 +9,19 @@ class Motor:
         self.is_connected = False 
 
     def connect(self) -> None:
-        ser = Serial(f'COM{7}', 115200, timeout = 0)
+        ser = Serial(f'COM{4}', 115200, timeout = 0)
         self.motors = ser
         print("Motors connected at ", ser.name)
 
+    
+    def is_alive(self, id=1) -> bool:
+        self.motors.timeout = 0.5
+        try:
+            self.get_state(id) 
+            return True
+        except:
+            return False
+        
     
     def read_data(self) -> list:
         data = self.motors.readlines()
@@ -72,6 +81,15 @@ class Energiser:
         self.em = Gentec_Maestro(name="Gentec", address=f'ASRL{com_adress}::INSTR')
         print(f"connected COM{com_adress}")
 
+
+    def is_alive(self) -> bool:
+        try:
+            _ = self.em.power.unit
+            return True
+        except:
+            return False
+
+
     def get_wavelength(self) -> float:
         return self.em.wavelength.get()
 
@@ -114,6 +132,15 @@ class Wavemeter:
         dll_path = os.path.join(app_folder, "Projects", "64")
         app_path = os.path.join(app_folder, "wlm_ws6.exe")
         self.wm = HighFinesse.WLM(1234, dll_path=dll_path, app_path=app_path)
+    
+
+    def is_alive(self) -> bool:
+        try:
+            self.get_exposure()
+            return True
+        except:
+            return False
+
 
     def get_wavelength(self, force: bool = False):
         wl = self.wm.get_wavelength(error_on_invalid=False)
@@ -146,6 +173,15 @@ class Oscilloscope:
         my_instrument.write_termination = '\n'
         print(my_instrument.query('*IDN?'))
         self.osc = my_instrument
+    
+
+    def is_alive(self) -> bool:
+        try:
+            self.osc.query('*IDN?')
+            return True
+        except:
+            return False
+        
 
     def get_acquire_count(self) -> int:
         return int(self.osc.query(':ACQuire:COUNt?'))

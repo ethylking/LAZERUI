@@ -15,8 +15,6 @@ class PrinterController:
         self.is_connected = False
         
         
-       
-
     def connect(self):
         try:
             self.serial = serial.Serial(self.port, self.baudrate, timeout=self.timeout)
@@ -30,6 +28,14 @@ class PrinterController:
         except serial.SerialException as e:
             print(f"Ошибка подключения: {e}")
             return False
+        
+    def is_alive(self, id=1) -> bool:
+        self.timeout = 0.5
+        try:
+            self.get_state(id) 
+        except:
+            return False
+        return True
 
 
     def disconnect(self):

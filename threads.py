@@ -111,7 +111,7 @@ class EquipmentThreads:
 
     @staticmethod
     def energymeter_connect(sm):
-        for i in range(3, 10):
+        for i in range(6, 15):
             try:
                 sm.energymeter.connect(i)
                 sm.energymeter.is_connected = True
@@ -216,6 +216,19 @@ class EquipmentThreads:
                 sm.printer.go_relative(1, z_steps)
             if x_steps != 0:
                 EquipmentThreads._go_relative_with_check(sm, 2, x_steps, new_wavelength)
+            
+            x_steps = 0
+            z_steps = 0
+            if(z_steps > 400 or x_steps > 600):
+                time.sleep(5)
+            else:
+                time.sleep(2)
+            while (True):
+                current_wavelength = sm.wavemeter.get_wavelength()
+                time.sleep(0.5)
+                wavelength_tmp = sm.wavemeter.get_wavelength()
+                if (type(current_wavelength) == float and type(wavelength_tmp) == float and abs(wavelength_tmp - current_wavelength) < 0.01):
+                    break
 
         return f"Перемещение на длину волны {new_wavelength} завершено"
 
@@ -236,13 +249,11 @@ class EquipmentThreads:
             axis = "Z" if id == 1 else "X"
             sm.printer.set_position(axis, mm_distance, speed=50, relative=True)
             
-            if abs(step_tmp) > 5000:
-                time.sleep(3.5)
-            elif abs(step_tmp) > 1800:
-                time.sleep(2.2)
-            elif abs(step_tmp) > 750:
+            if (abs(step_tmp) > 5000):
+                time.sleep(2.5)
+            elif(abs(step_tmp) > 750):
                 time.sleep(1.75)
-            elif abs(step_tmp) > 350:
+            elif(abs(step_tmp) > 350):
                 time.sleep(0.9)
             else:
                 time.sleep(0.2)
@@ -289,9 +300,11 @@ class EquipmentThreads:
 
         step = 35
         current_wavelength = EquipmentThreads._get_average_wavelength(sm)
+        if (current_wavelength > 500 and current_wavelength < 520):
+            accurate_measure = True
         sm.motor.go_relative(1, step)
         time.sleep(2)
-        
+
         for_test_current_wavelength = EquipmentThreads._get_average_wavelength(sm)
         new_wavelength = wavelength
         diff_wavelength = abs(new_wavelength - current_wavelength)
@@ -321,8 +334,9 @@ class EquipmentThreads:
             if not right_way:
                 step = -step
                 
+            print("Первый мотор шагает на ", step, "Разница в длинах волн ", diff_wavelength)
             sm.motor.go_relative(1, step)
-            time.sleep(0.5)
+            time.sleep(1)
             
             if ((up and (new_wavelength < current_wavelength)) or 
                 (down and (new_wavelength > current_wavelength))):
@@ -331,16 +345,20 @@ class EquipmentThreads:
         current_energy = sm.energymeter.get_average_energy(10)
         energy_1 = 0
         energy_2 = 0
-        
+        z_step = 0
+        sm.energymeter.refresh()
         while True:
             current_energy = sm.energymeter.get_average_energy(20)
-            if current_energy > 0 and current_energy < energy_limit * 0.2:
+            if current_energy >= 0 and current_energy < energy_limit * 0.2:
                 z_step = 200
+                print("Ищем, ", z_step)
             elif current_energy > energy_limit * 0.2 and current_energy < energy_limit * 0.5:
                 z_step = 10
+                print("Ищем, ", z_step)
             elif current_energy > energy_limit * 0.5:
                 z_step = 2
-                if energy_1 < energy_2 and current_energy < energy_1 and energy_2 > 0:
+                print(f"Поиск пика энергии, энергия: {current_energy}")
+                if energy_1 <= energy_2 and current_energy <= energy_1 and energy_2 > 0:
                     break
                 energy_2 = energy_1
                 energy_1 = current_energy
@@ -349,9 +367,10 @@ class EquipmentThreads:
                 z_step = -z_step
                 
             sm.motor.go_relative(2, z_step)
+            right_way = True
     
         if (abs(sm.wavemeter.get_wavelength() - wavelength) > 0.1):
-            EquipmentThreads.goto_wavelength_by_motor(sm, wavelength)
+            EquipmentThreads.goto_wavelength_by_motor(sm, wavelength, energy_limit)
         return "Перемещение motor 2 завершено"
 
     @staticmethod
