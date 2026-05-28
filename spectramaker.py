@@ -1,49 +1,19 @@
-from devices_control import *
+from utils.devices.device_utils import DevicesUtils
+
+import os
 import time
-from printer_controller import PrinterController
 
 class Spectramaker:
     def __init__(self):
-        self.printer: PrinterController = PrinterController("COM8", 115200, 1)
-        self.wavemeter: Wavemeter = Wavemeter()
-        self.energymeter: Energiser = Energiser()
-        self.oscilloscope: Oscilloscope = Oscilloscope()
-        self.motor: Motor = Motor()
-        self.max_wavelength = 450
-        self.step = 500
-        self.frequency = 5
-
-    def set_frequency(self, frequency):
-        self.frequency = frequency
-
-    def save_parameters(self, file_wavelength: str, file_energy: str) -> None:
-        self.energymeter.refresh()
-        time.sleep(1)
-        print('saving energy ', self.energymeter.get_average_energy(10))
-        wavelength = str(self.wavemeter.get_wavelength()).replace('.', ',')[0:7]
-        file_wavelength.write(f'{self.motor.get_position(1)}/{wavelength}/{self.motor.get_position(2)}/1\n')
-        file_energy.write(f'{wavelength}\t{self.energymeter.get_average_energy(20)}\n')
-
-    def go_until(self, id: int, target_wavelength: float, step: int = 10) -> None:
-        current_wavelength = 400
-        if current_wavelength > target_wavelength:
-            direction = -1
-        else:
-            direction = 1
-        difference = direction * (target_wavelength - current_wavelength)
-        while difference > 0:
-            if difference > 2:
-                self.printer.go_relative(id, direction*700)
-            elif difference > 0.2:
-                self.printer.go_relative(id, direction*100)
-            else:
-                self.printer.go_relative(id, direction*15)
-            self.printer.wait_for_free(1)
-            time.sleep(0.2)
-            self.printer.get_steps_position(2)
-            print(f'Текущая длина волны: {self.wavemeter.get_wavelength()}')
-            current_wavelength = self.wavemeter.get_wavelength()
-            difference = direction * (target_wavelength - current_wavelength)
+        self.devicesUtils = DevicesUtils()
+        self.printer = self.devicesUtils.printer
+        self.wavemeter = self.devicesUtils.wavemeter
+        self.energymeter = self.devicesUtils.energymeter
+        self.oscilloscope = self.devicesUtils.oscilloscope
+        self.motor = self.devicesUtils.motor
+        self.max_wavelength = self.devicesUtils.max_wavelength
+        self.step = self.devicesUtils.step
+        self.frequency = self.devicesUtils.frequency
 
     def inspect_energy(self, wavelength_min: float, wavelength_max: float, average_count: int = 100,
                      wavelength_step: float = 0., folder: str = "data") -> None:
@@ -343,12 +313,6 @@ class Spectramaker:
                     break
                 step_tmp += steps/step_number
 
-    def get_average_wavelength(self):
-        average_energy = 0
-        for i in range(5):
-            average_energy += self.wavemeter.get_wavelength()
-            time.sleep(0.5)
-        return average_energy / 5
 
     def go_to_wavelength_by_motor(self, wavelength: float, energy_limit: float):
         if self.motor.is_connected == False:
@@ -364,7 +328,7 @@ class Spectramaker:
             time.sleep(2)
             for_test_current_wavelength = 0
             if (accurate_measure):
-                for_test_current_wavelength = self.get_average_wavelength()
+                for_test_current_wavelength = self.devicesUtils.get_average_wavelength()
             else:
                 for_test_current_wavelength = self.wavemeter.get_wavelength()
             new_wavelength = wavelength
@@ -382,7 +346,7 @@ class Spectramaker:
             while (abs(diff_wavelength) > 0.01):
                 current_wavelength = 0
                 if (accurate_measure):
-                    current_wavelength = self.get_average_wavelength()
+                    current_wavelength = self.devicesUtils.get_average_wavelength()
                 else:
                     current_wavelength = self.wavemeter.get_wavelength()
                 diff_wavelength = abs(new_wavelength - current_wavelength)
@@ -473,7 +437,7 @@ class Spectramaker:
             self.energymeter.refresh()
             wavelength_cur += wavelength_step
             time.sleep(1)
-            wavelength = self.get_average_wavelength()
+            wavelength = self.devicesUtils.get_average_wavelength()
             if wavelength + wavelength_step >= 633 and  wavelength - wavelength_step <= 633:
                 print("вызвана пауза")
                 if thread:
@@ -563,7 +527,7 @@ class Spectramaker:
                     if energy_down == 1:
                         self.motor.go_relative(2, -2000)
                         self.motor.go_relative(2, 1980)
-                        self.save_parameters(file_wavelength, file_energy)
+                        self.devicesUtils.save_parameters(file_wavelength, file_energy)
                         break # end of iteration
                     else:
                         energy_down = 1
