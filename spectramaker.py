@@ -90,7 +90,11 @@ class Spectramaker:
         res_file.close()
     
     def energy_peak_check(self, energy_limit: float):
-        z_step = 10
+        test_energy = self.energymeter.get_average_energy(20) * 1000
+        if (test_energy > 0.5 * energy_limit): # если z моторчик перелетает, можно попробовать немного поизменять коэффициент
+            z_step = 8
+        else:
+            z_step = 12
         current_energy = self.energymeter.get_average_energy(20) * 1000
         self.printer.go_relative(1, z_step)
         next_energy = self.energymeter.get_average_energy(20) * 1000
@@ -100,18 +104,18 @@ class Spectramaker:
         energy_1 = 0
         energy_2 = 0
         current_steps_z = 0
-        rude_energy_limit = energy_limit * 0.2 
-        precize_energy_limit = energy_limit * 0.5 
+        rude_energy_limit = energy_limit * 0.2
+        precize_energy_limit = energy_limit * 0.6 # либо вот этот поменьше сделать.
         while True:
             current_steps_z += z_step
             time.sleep(1)
             currrent_energy = self.energymeter.get_average_energy(20)
             if currrent_energy > 0 and currrent_energy < rude_energy_limit:
-                z_step = 500
+                z_step = 200
             if currrent_energy > rude_energy_limit and currrent_energy < precize_energy_limit:
                 z_step = 10
             if currrent_energy > precize_energy_limit:
-                z_step = 4
+                z_step = 8
                 print(f"Поиск пика энергии, Z-мотор: {current_steps_z} шагов, энергия: {currrent_energy}")
                 if energy_1 < energy_2 and currrent_energy < energy_1 and energy_2 > 0:
                     #self.printer.go_relative(1, -10 * z_step)
@@ -123,8 +127,7 @@ class Spectramaker:
                 z_step = -z_step
             elif(next_energy > current_energy):
                 z_step = z_step
-            else:
-                break
+
             print("seeking next peak, ", z_step)
             self.printer.go_relative(1, z_step)  
     def go_wavelength(self, wavelength_goal: float, using_BBO_motor: bool) -> None:
@@ -375,6 +378,7 @@ class Spectramaker:
                 up = True
             if (new_wavelength < current_wavelength):
                 down = True
+            total_step = 0
             while (abs(diff_wavelength) > 0.01):
                 current_wavelength = 0
                 if (accurate_measure):
@@ -396,6 +400,8 @@ class Spectramaker:
                     step = 10
                 if (right_way == False):
                     step = -step
+                total_step += step
+
                 print("Первый мотор шагает на ", step, "Разница в длинах волн ", diff_wavelength)
                 self.motor.go_relative(1, step)
                 time.sleep(1)
@@ -405,21 +411,25 @@ class Spectramaker:
                 if ((up and (new_wavelength < current_wavelength)) or (down and (new_wavelength > current_wavelength))):
                     break
 
+            total_step = abs(total_step) 
             current_energy = self.energymeter.get_average_energy(10)
             energy_1 = 0
             energy_2 = 0
             z_step = 0
             self.energymeter.refresh()
+            if not right_way:
+                total_step = -total_step
+            self.motor.go_relative(2, total_step/6)
             while True:
                 currrent_energy = self.energymeter.get_average_energy(20)
-                if currrent_energy >= 0 and currrent_energy < energy_limit * 0.2:
+                if currrent_energy >= 0 and currrent_energy < energy_limit * 0.1:
                     z_step = 200
                     print("Ищем, ", z_step)
-                if currrent_energy > energy_limit * 0.2 and currrent_energy < energy_limit * 0.5:
-                    z_step = 10
+                if currrent_energy > energy_limit * 0.1 and currrent_energy < energy_limit * 0.75:
+                    z_step = 15
                     print("Ищем, ", z_step)
-                if currrent_energy > energy_limit * 0.5:
-                    z_step = 2
+                if currrent_energy > energy_limit * 0.75:
+                    z_step = 8
                     print(f"Поиск пика энергии, энергия: {currrent_energy}")
                     if energy_1 < energy_2 and currrent_energy < energy_1 and energy_2 > 0:
                     #self.printer.go_relative(1, -10 * z_step)

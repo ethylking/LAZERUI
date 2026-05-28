@@ -3,6 +3,7 @@ import contextlib
 import time
 from PyQt6.QtWidgets import QMessageBox
 from data_processor import DataProcessor
+from brokhorst_class import BronkhorstController
 import spectramaker as sm
 import os
 import libraries
@@ -101,6 +102,30 @@ class FileProcessingThread(QThread):
 
 class EquipmentThreads:
     
+    @staticmethod
+    def bronkhorst_connect_all(port, devices_config):
+        from brokhorst_class import BronkhorstController
+        controllers = {}
+        for key, address, spinbox, lineedit in devices_config:
+            try:
+                ctrl = BronkhorstController(port, address)
+                if ctrl.connect():
+                    controllers[key] = ctrl
+                else:
+                    raise Exception(f"Не удалось подключить {key} (адрес {address})")
+            except Exception as e:
+                print(f"Ошибка {key}: {e}")
+        if not controllers:
+            raise Exception("Не удалось подключить ни одного расходомера")
+        return controllers
+
+    @staticmethod
+    def bronkhorst_set_setpoint(controller, setpoint_value):
+        if controller.set_setpoint_value(setpoint_value):
+            return f"Уставка {setpoint_value:.3f} установлена"
+        else:
+            raise Exception("Ошибка установки уставки")
+
     @staticmethod
     def wavemeter_connect(sm):
         with contextlib.suppress(OSError):
@@ -315,7 +340,7 @@ class EquipmentThreads:
             
         up = new_wavelength > current_wavelength
         down = new_wavelength < current_wavelength
-        
+        total_step = 0
         while abs(diff_wavelength) > 0.01:
             current_wavelength = EquipmentThreads._get_average_wavelength(sm)
             diff_wavelength = abs(new_wavelength - current_wavelength)
@@ -333,6 +358,7 @@ class EquipmentThreads:
                 step = 10
             if not right_way:
                 step = -step
+            total_step += step
                 
             print("Первый мотор шагает на ", step, "Разница в длинах волн ", diff_wavelength)
             sm.motor.go_relative(1, step)
@@ -341,22 +367,26 @@ class EquipmentThreads:
             if ((up and (new_wavelength < current_wavelength)) or 
                 (down and (new_wavelength > current_wavelength))):
                 break
-                
+
+        total_step = abs(total_step)    
         current_energy = sm.energymeter.get_average_energy(10)
         energy_1 = 0
         energy_2 = 0
         z_step = 0
         sm.energymeter.refresh()
+        if not right_way:
+                total_step = -total_step
+        sm.motor.go_relative(2, total_step/6)
         while True:
             current_energy = sm.energymeter.get_average_energy(20)
-            if current_energy >= 0 and current_energy < energy_limit * 0.2:
+            if current_energy >= 0 and current_energy < energy_limit * 0.1:
                 z_step = 200
                 print("Ищем, ", z_step)
-            elif current_energy > energy_limit * 0.2 and current_energy < energy_limit * 0.5:
-                z_step = 10
+            elif current_energy > energy_limit * 0.1 and current_energy < energy_limit * 0.75:
+                z_step = 15
                 print("Ищем, ", z_step)
-            elif current_energy > energy_limit * 0.5:
-                z_step = 2
+            elif current_energy > energy_limit * 0.75:
+                z_step = 8
                 print(f"Поиск пика энергии, энергия: {current_energy}")
                 if energy_1 <= energy_2 and current_energy <= energy_1 and energy_2 > 0:
                     break
@@ -365,9 +395,8 @@ class EquipmentThreads:
                 
             if not right_way:
                 z_step = -z_step
-                
             sm.motor.go_relative(2, z_step)
-            right_way = True
+        right_way = True
     
         if (abs(sm.wavemeter.get_wavelength() - wavelength) > 0.1):
             EquipmentThreads.goto_wavelength_by_motor(sm, wavelength, energy_limit)

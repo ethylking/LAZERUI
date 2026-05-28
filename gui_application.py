@@ -8,6 +8,7 @@ from spectramaker import *
 from data_processor import DataProcessor
 from threads import GenericThread, ExperimentThread, FileProcessingThread, EquipmentThreads
 import os
+from brokhorst_class import BronkhorstController
 import pyqtgraph as pg
 
 
@@ -72,7 +73,13 @@ class MainWindow(QMainWindow, Design):
         self.current_thread = None
         self.experiment_thread = None
         self.file_processing_thread = None
-        self.current_button = None  
+        self.current_button = None
+
+        self.bronkhorst_devices = {}
+        self.bronkhorst_threads = []
+        self.bronkhorst_timer = QtCore.QTimer(self)
+        self.bronkhorst_timer.timeout.connect(self.update_bronkhorst_readings)
+        self.bronkhorst_timer.start(1000)
 
     def _init_ui_components(self):
         self.wavemeterConnectButton = self.wavemeterConnectButton
@@ -116,6 +123,18 @@ class MainWindow(QMainWindow, Design):
         self.rightBoundarySpinBox = self.rightBoundarySpinBox
         self.baselineComboBox = self.baselineComboBox
 
+        self.heLine = self.heLine
+        self.HeBox = self.HeBox
+
+        self.O2Line = self.O2Line
+        self.O2Box = self.O2Box
+
+        self.O2XeHeLine = self.O2XeHeLine
+        self.O2XeHeBox = self.O2XeHeBox
+
+        self.HebarLine = self.HebarLine
+        self.HebarBox = self.HebarBox
+
     def _setup_ui(self):
         self.setWindowTitle("Autospectromizer")
         self.show_warning_message('нет сообщений')
@@ -125,7 +144,8 @@ class MainWindow(QMainWindow, Design):
             self.energymeterConnectButton, 
             self.motorConnectButton,
             self.motorConnectButtonSecond,
-            self.oscilloscopeConnectButton
+            self.oscilloscopeConnectButton,
+            self.Potok
         ]
         for button in buttons:
             button.setStyleSheet("background-color: red;")
@@ -193,6 +213,75 @@ class MainWindow(QMainWindow, Design):
         #         self.oscilloscopeConnectButton.setStyleSheet("background-color: red;")
         #         self.warningWindowLineEdit.setText("Потеряна связь с осциллографом!")
 
+
+    def connect_all_bronkhorst(self):
+        devices_config = [
+            ('he', 3, self.heLine, self.HeBox),
+            ('hebar', 6, self.O2Line, self.O2Box),
+            ('o2', 9, self.O2XeHeLine, self.O2XeHeBox),
+            ('o2xe', 27, self.HebarLine, self.HebarBox),
+        ]
+        self.progressBar.setVisible(True)
+        self.progressBar.setRange(0, 0)
+        self.warningWindowLineEdit.setText("Подключение расходомеров...")
+        self.Potok.setEnabled(False)
+
+        thread = GenericThread(EquipmentThreads.bronkhorst_connect_all, 'COM12', devices_config)
+        thread.finished_signal.connect(self.on_all_bronkhorst_connected)
+        thread.error_signal.connect(lambda e: self.on_bronkhorst_error("все", e))
+        thread.start()
+        self.current_thread = thread
+
+    def on_all_bronkhorst_connected(self, result):
+        self.progressBar.setVisible(False)
+        self.Potok.setEnabled(True)
+        if result:
+            self.bronkhorst_devices = result
+            self.warningWindowLineEdit.setText("Все расходомеры подключены")
+            self.Potok.setStyleSheet("background-color: green;")
+            self.update_bronkhorst_readings()
+        else:
+            self.warningWindowLineEdit.setText("Ошибка подключения расходомеров")
+
+    def on_bronkhorst_error(self, device_key, error_msg):
+        self.progressBar.setVisible(False)
+        self.Potok.setEnabled(True)
+        self.warningWindowLineEdit.setText(f"Ошибка {device_key}: {error_msg}")
+    
+    def update_bronkhorst_readings(self):
+        box_map = {
+            'he': self.heLine,
+            'hebar': self.O2Line,
+            'o2': self.O2XeHeLine,
+            'o2xe': self.HebarLine,
+        }
+        for key, device in self.bronkhorst_devices.items():
+            if device.is_connected:
+                value = device.get_measure_value()
+                if value is not None:
+                    box = box_map.get(key)
+                    if box:
+                        box.setText(f"{value:.3f}")
+
+    def set_bronkhorst_setpoint(self, device_key, setpoint_value):
+        device = self.bronkhorst_devices.get(device_key)
+        if not device or not device.is_connected:
+            self.warningWindowLineEdit.setText(f"{device_key} не подключён")
+            return
+        thread = GenericThread(EquipmentThreads.bronkhorst_set_setpoint, device, setpoint_value)
+        thread.finished_signal.connect(lambda res: self.warningWindowLineEdit.setText(f"{device_key}: {res}"))
+        thread.error_signal.connect(lambda e: self.warningWindowLineEdit.setText(f"{device_key} ошибка: {e}"))
+
+        def cleanup():
+            if thread in self.bronkhorst_threads:
+                self.bronkhorst_threads.remove(thread)
+            thread.deleteLater()
+
+        thread.finished_signal.connect(cleanup)
+        thread.error_signal.connect(cleanup)
+
+        thread.start()
+        self.bronkhorst_threads.append(thread)
 
     def _setup_plots(self):
         self.oscilloscopePlotWidget.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, 
@@ -292,6 +381,13 @@ class MainWindow(QMainWindow, Design):
                                     progress_message="Перекалибровка...")
         )
         
+        self.Potok.clicked.connect(self.connect_all_bronkhorst)
+
+        self.HeBox.valueChanged.connect(lambda val: self.set_bronkhorst_setpoint('he', val))
+        self.O2Box.valueChanged.connect(lambda val: self.set_bronkhorst_setpoint('hebar', val))
+        self.O2XeHeBox.valueChanged.connect(lambda val: self.set_bronkhorst_setpoint('o2', val))
+        self.HebarBox.valueChanged.connect(lambda val: self.set_bronkhorst_setpoint('o2xe', val))
+
         self.getSpectrumPushButton.clicked.connect(self.get_spectrum)
         self.getEnergyProfilePushButton.clicked.connect(self.get_energy)
         self.plotFullSpectrumButton.clicked.connect(self.plot_spectrum_from_integration)

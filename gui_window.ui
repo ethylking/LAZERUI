@@ -733,29 +733,29 @@
                   </item>
                  </layout>
                 </item>
-                <item row="0" column="1">
-                 <layout class="QVBoxLayout" name="verticalLayout_26">
-                  <item>
-                   <widget class="QLabel" name="label_21">
-                    <property name="text">
-                     <string>O2 mln/min</string>
-                    </property>
-                   </widget>
-                  </item>
-                  <item>
-                   <widget class="QLineEdit" name="O2Line"/>
-                  </item>
-                  <item>
-                   <widget class="QDoubleSpinBox" name="O2Box"/>
-                  </item>
-                 </layout>
-                </item>
                 <item row="1" column="0">
                  <layout class="QVBoxLayout" name="verticalLayout_27">
                   <item>
                    <widget class="QLabel" name="label_22">
                     <property name="text">
                      <string>O2XeHe 1 mln/min</string>
+                    </property>
+                   </widget>
+                  </item>
+                  <item>
+                   <widget class="QLineEdit" name="HebarLine"/>
+                  </item>
+                  <item>
+                   <widget class="QDoubleSpinBox" name="HebarBox"/>
+                  </item>
+                 </layout>
+                </item>
+                <item row="0" column="1">
+                 <layout class="QVBoxLayout" name="verticalLayout_28">
+                  <item>
+                   <widget class="QLabel" name="label_21">
+                    <property name="text">
+                     <string>O2 mln/min</string>
                     </property>
                    </widget>
                   </item>
@@ -768,7 +768,7 @@
                  </layout>
                 </item>
                 <item row="1" column="1">
-                 <layout class="QVBoxLayout" name="verticalLayout_28">
+                 <layout class="QVBoxLayout" name="verticalLayout_26">
                   <item>
                    <widget class="QLabel" name="label_23">
                     <property name="text">
@@ -777,10 +777,10 @@
                    </widget>
                   </item>
                   <item>
-                   <widget class="QLineEdit" name="HebarLine"/>
+                   <widget class="QLineEdit" name="O2Line"/>
                   </item>
                   <item>
-                   <widget class="QDoubleSpinBox" name="HebarBox"/>
+                   <widget class="QDoubleSpinBox" name="O2Box"/>
                   </item>
                  </layout>
                 </item>
