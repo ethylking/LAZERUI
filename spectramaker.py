@@ -130,7 +130,7 @@ class Spectramaker:
 
             self.energymeter.set_wavelength(target_wavelength/2)
             self.go_wavelength(target_wavelength, True)
-            self.energy_peak_check(energy_limit)
+            self.devicesUtils.energy_peak_check(energy_limit)
             print(f"Перемещение на длину волны {target_wavelength} успешно")
             current_wavelenght = self.wavemeter.get_wavelength()
             time.sleep(1)
@@ -191,7 +191,7 @@ class Spectramaker:
             self.energymeter.set_wavelength(target_wavelength/2)
             if first_harmonic_energy == 0:
                 self.go_wavelength(target_wavelength, True)
-                self.energy_peak_check(energy_limit)
+                self.devicesUtils.energy_peak_check(energy_limit)
             else:
                 self.go_wavelength(target_wavelength, False)
             print(f"Перемещение на длину волны {target_wavelength} успешно")

@@ -477,7 +477,6 @@ class MainWindow(QMainWindow, Design):
     def on_experiment_finished(self):
         self.progressBar.setVisible(False)
         self.cancelButton.setVisible(False)
-        self._enable_experiment_buttons()
         self.current_worker = None
         self.warningWindowLineEdit.setText("Эксперимент завершён!")
 
@@ -499,7 +498,6 @@ class MainWindow(QMainWindow, Design):
     def on_experiment_error(self, error_message):
         self.progressBar.setVisible(False)
         self.cancelButton.setVisible(False)
-        self._enable_experiment_buttons()
         self.current_worker = None
         self.warningWindowLineEdit.setText(f"Ошибка: {error_message}")
 
@@ -509,7 +507,7 @@ class MainWindow(QMainWindow, Design):
             self.current_worker.terminate()
             self.current_worker.wait()
             self.current_worker = None
-            self._enable_experiment_buttons()
+
 
         if self.simple_worker and self.simple_worker.isRunning():
             self.simple_worker.terminate()
