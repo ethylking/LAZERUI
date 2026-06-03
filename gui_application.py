@@ -1,79 +1,39 @@
 from PyQt6.QtWidgets import QMainWindow, QApplication, QMessageBox
 from PyQt6 import QtWidgets, uic, QtCore
-from PyQt6.QtCore import QObject, QThread, pyqtSignal
+from PyQt6.QtCore import pyqtSignal, QThread, pyqtSlot
+import libraries
 import sys
 import random
 import pyqtgraph as pg
-from spectramaker import *
-from data_processor import DataProcessor
-from threads import GenericThread, ExperimentThread, FileProcessingThread, EquipmentThreads
+from spectramaker import Spectramaker
+from utils.math.data_processor import DataProcessor
 import os
-from brokhorst_class import BronkhorstController
-import pyqtgraph as pg
+from devices.brokhorst_controller import BronkhorstController
+import time
 
+from threads.workers import ExperimentWorker, SimpleWorker
 
 Design, _ = uic.loadUiType('gui_window.ui')
 
-class GenericWorker(QObject):
-    finished = pyqtSignal() 
-    error = pyqtSignal(tuple)  
-    
-    def __init__(self, function, *args, **kwargs):
-        super().__init__()
-        self.function = function
-        self.args = args
-        self.kwargs = kwargs
-
-    def run(self):
-        try:
-            self.function(*self.args, **self.kwargs)
-        except Exception as e:
-            self.error.emit((type(e), e.strerror))
-        finally:
-            self.finished.emit()
-
-
 class MainWindow(QMainWindow, Design):
 
-    class ExperimentWorker(QThread):
-
-        newDataAvailable = pyqtSignal(str, float)
-        experimentFinished = pyqtSignal()
-
-        def __init__(self, spectramaker, params):
-            super().__init__()
-            self.sm = spectramaker
-            self.params = params
-
-        def run(self):
-            self.sm.get_spectrum_with_signal(self.params, self.newDataAvailable)
-            self.experimentFinished.emit()
-
-
-
     def __init__(self):
-        self.thread = None
-        self.sm = Spectramaker()
-        #self.setup_processing_ui()
         super().__init__()
+        self.sm = Spectramaker()
 
         self.setupUi(self)
         self._init_ui_components()
         self._setup_ui()
         self._setup_plots()
         self._connect_signals()
-        
+
         self.current_oscilloscope_data = None
         self.current_folder_path = None
-        self.wavelengths = []  
+        self.wavelengths = []
         self.intensities = []
-        self.current_thread = None
-        self.current_button = None
 
-        self.current_thread = None
-        self.experiment_thread = None
-        self.file_processing_thread = None
-        self.current_button = None
+        self.current_worker = None
+        self.simple_worker = None
 
         self.bronkhorst_devices = {}
         self.bronkhorst_threads = []
@@ -81,10 +41,12 @@ class MainWindow(QMainWindow, Design):
         self.bronkhorst_timer.timeout.connect(self.update_bronkhorst_readings)
         self.bronkhorst_timer.start(1000)
 
+        self.current_blocked_button = None
+
     def _init_ui_components(self):
         self.wavemeterConnectButton = self.wavemeterConnectButton
         self.energymeterConnectButton = self.energymeterConnectButton
-        self.motorConnectButton = self.motorConnectButton
+        self.dyeLazerConnectButton = self.dyeLazerConnectButton
         self.oscilloscopeConnectButton = self.oscilloscopeConnectButton
         self.getEnergyProfilePushButton = self.getEnergyProfilePushButton
         self.getSpectrumPushButton = self.getSpectrumPushButton
@@ -101,13 +63,13 @@ class MainWindow(QMainWindow, Design):
         self.calibrationWavelengthLineEdit = self.calibrationWavelengthLineEdit
         self.calibrationWavelengthLineEdit_2 = self.calibrationWavelengthLineEdit_2
         self.recalibrateButton = self.recalibrateButton
-        self.goToSpinBox = self.goToSpinBox
-        self.goToPushButton = self.goToPushButton
+        self.goToSpinBoxDye = self.goToSpinBoxDye
+        self.goToPushButtonDye = self.goToPushButtonDye
         self.averageCountSpinBox = self.averageCountSpinBox
         self.InspecEnergy = self.InspecEnergy
-        self.goToSpinBoxSecond = self.goToSpinBoxSecond
-        self.goToPushButtonSecond = self.goToPushButtonSecond
-        self.motorConnectButtonSecond = self.motorConnectButtonSecond
+        self.goToSpinBoxOPO = self.goToSpinBoxOPO
+        self.goToPushButtonOPO = self.goToPushButtonOPO
+        self.opoLazerConnectButton = self.opoLazerConnectButton
         self.UseDyeLazerRadioButton = self.UseDyeLazerRadioButton
         self.UseOPOLazerRadioButton = self.UseOPOLazerRadioButton
         self.Steps_MotorX = self.Steps_MotorX
@@ -125,42 +87,39 @@ class MainWindow(QMainWindow, Design):
 
         self.heLine = self.heLine
         self.HeBox = self.HeBox
-
         self.O2Line = self.O2Line
         self.O2Box = self.O2Box
-
         self.O2XeHeLine = self.O2XeHeLine
         self.O2XeHeBox = self.O2XeHeBox
-
         self.HebarLine = self.HebarLine
         self.HebarBox = self.HebarBox
 
     def _setup_ui(self):
         self.setWindowTitle("Autospectromizer")
         self.show_warning_message('нет сообщений')
-        
+
         buttons = [
-            self.wavemeterConnectButton, 
-            self.energymeterConnectButton, 
-            self.motorConnectButton,
-            self.motorConnectButtonSecond,
+            self.wavemeterConnectButton,
+            self.energymeterConnectButton,
+            self.dyeLazerConnectButton,
+            self.opoLazerConnectButton,
             self.oscilloscopeConnectButton,
             self.Potok
         ]
         for button in buttons:
             button.setStyleSheet("background-color: red;")
-        
+
         self.Steps_MotorX.setRange(-1000, 1000)
         self.Steps_MotorZ.setRange(-1000, 1000)
-        
-        self.leftBoundarySpinBox.setRange(-0.001, 0.001)  
-        self.leftBoundarySpinBox.setDecimals(9)           
-        self.leftBoundarySpinBox.setSingleStep(1e-7)      
-        
+
+        self.leftBoundarySpinBox.setRange(-0.001, 0.001)
+        self.leftBoundarySpinBox.setDecimals(9)
+        self.leftBoundarySpinBox.setSingleStep(1e-7)
+
         self.rightBoundarySpinBox.setRange(-0.001, 0.001)
         self.rightBoundarySpinBox.setDecimals(9)
         self.rightBoundarySpinBox.setSingleStep(1e-7)
-        
+
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.update_global)
         self.setMinimumSize(400, 400)
@@ -168,51 +127,13 @@ class MainWindow(QMainWindow, Design):
         self.timer.start(1000)
         self.refreshRateSpinBox.setValue(self.timer.interval())
 
-        # self.connection_check_timer = QtCore.QTimer(self)
-        # self.connection_check_timer.timeout.connect(self.check_connections)
-        # self.connection_check_timer.start(2000) 
-        
         self.progressBar = QtWidgets.QProgressBar()
         self.progressBar.setVisible(False)
         self.cancelButton = QtWidgets.QPushButton("Отмена")
         self.cancelButton.clicked.connect(self.cancel_operation)
         self.cancelButton.setVisible(False)
-        
+
         self.spinboxes_limits_init()
-
-
-    #def check_connections(self):
-        # print("check_connections called")
-        # if self.sm.wavemeter.is_connected:
-        #     if not self.sm.wavemeter.is_alive():
-        #         self.sm.wavemeter.is_connected = False
-        #         self.wavemeterConnectButton.setStyleSheet("background-color: red;")
-        #         self.warningWindowLineEdit.setText("Потеряна связь с измерителем длины волны!")
-
-        # if self.sm.energymeter.is_connected:
-        #     if not self.sm.energymeter.is_alive():
-        #         self.sm.energymeter.is_connected = False
-        #         self.energymeterConnectButton.setStyleSheet("background-color: red;")
-        #         self.warningWindowLineEdit.setText("Потеряна связь с энергомером!")
-
-        # if self.sm.printer.is_connected:
-        #     if not self.sm.printer.is_alive():
-        #         self.sm.printer.is_connected = False
-        #         self.motorConnectButton.setStyleSheet("background-color: red;")
-        #         self.warningWindowLineEdit.setText("Потеряна связь с мотором 1!")
-
-        # if self.sm.motor.is_connected:
-        #     if not self.sm.motor.is_alive():
-        #         self.sm.motor.is_connected = False
-        #         self.motorConnectButtonSecond.setStyleSheet("background-color: red;")
-        #         self.warningWindowLineEdit.setText("Потеряна связь с мотором 2!")
-
-        # if self.sm.oscilloscope.is_connected:
-        #     if not self.sm.oscilloscope.is_alive():
-        #         self.sm.oscilloscope.is_connected = False
-        #         self.oscilloscopeConnectButton.setStyleSheet("background-color: red;")
-        #         self.warningWindowLineEdit.setText("Потеряна связь с осциллографом!")
-
 
     def connect_all_bronkhorst(self):
         devices_config = [
@@ -226,11 +147,25 @@ class MainWindow(QMainWindow, Design):
         self.warningWindowLineEdit.setText("Подключение расходомеров...")
         self.Potok.setEnabled(False)
 
-        thread = GenericThread(EquipmentThreads.bronkhorst_connect_all, 'COM12', devices_config)
-        thread.finished_signal.connect(self.on_all_bronkhorst_connected)
-        thread.error_signal.connect(lambda e: self.on_bronkhorst_error("все", e))
-        thread.start()
-        self.current_thread = thread
+        def bronkhorst_connect_all():
+            controllers = {}
+            for key, address, _, _ in devices_config:
+                try:
+                    ctrl = BronkhorstController('COM12', address)
+                    if ctrl.connect():
+                        controllers[key] = ctrl
+                    else:
+                        raise Exception(f"Не удалось подключить {key}")
+                except Exception as e:
+                    print(f"Ошибка {key}: {e}")
+            if not controllers:
+                raise Exception("Не удалось подключить ни одного расходомера")
+            return controllers
+
+        self.simple_worker = SimpleWorker(bronkhorst_connect_all)
+        self.simple_worker.finished.connect(self.on_all_bronkhorst_connected)
+        self.simple_worker.error.connect(lambda e: self.on_bronkhorst_error("все", e))
+        self.simple_worker.start()
 
     def on_all_bronkhorst_connected(self, result):
         self.progressBar.setVisible(False)
@@ -242,12 +177,14 @@ class MainWindow(QMainWindow, Design):
             self.update_bronkhorst_readings()
         else:
             self.warningWindowLineEdit.setText("Ошибка подключения расходомеров")
+        self.simple_worker = None
 
     def on_bronkhorst_error(self, device_key, error_msg):
         self.progressBar.setVisible(False)
         self.Potok.setEnabled(True)
         self.warningWindowLineEdit.setText(f"Ошибка {device_key}: {error_msg}")
-    
+        self.simple_worker = None
+
     def update_bronkhorst_readings(self):
         box_map = {
             'he': self.heLine,
@@ -268,26 +205,33 @@ class MainWindow(QMainWindow, Design):
         if not device or not device.is_connected:
             self.warningWindowLineEdit.setText(f"{device_key} не подключён")
             return
-        thread = GenericThread(EquipmentThreads.bronkhorst_set_setpoint, device, setpoint_value)
-        thread.finished_signal.connect(lambda res: self.warningWindowLineEdit.setText(f"{device_key}: {res}"))
-        thread.error_signal.connect(lambda e: self.warningWindowLineEdit.setText(f"{device_key} ошибка: {e}"))
+
+        def setpoint_job():
+            if device.set_setpoint_value(setpoint_value):
+                return f"Уставка {setpoint_value:.3f} установлена"
+            else:
+                raise Exception("Ошибка установки уставки")
+
+        thread = SimpleWorker(setpoint_job)
+        thread.finished.connect(lambda res: self.warningWindowLineEdit.setText(f"{device_key}: {res}"))
+        thread.error.connect(lambda e: self.warningWindowLineEdit.setText(f"{device_key} ошибка: {e}"))
 
         def cleanup():
             if thread in self.bronkhorst_threads:
                 self.bronkhorst_threads.remove(thread)
             thread.deleteLater()
 
-        thread.finished_signal.connect(cleanup)
-        thread.error_signal.connect(cleanup)
-
+        thread.finished.connect(cleanup)
+        thread.error.connect(cleanup)
         thread.start()
         self.bronkhorst_threads.append(thread)
 
+
     def _setup_plots(self):
-        self.oscilloscopePlotWidget.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, 
-                                                QtWidgets.QSizePolicy.Policy.Expanding)
-        self.intensityPlotWidget.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, 
-                                                QtWidgets.QSizePolicy.Policy.Expanding)
+        self.oscilloscopePlotWidget.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
+                                                  QtWidgets.QSizePolicy.Policy.Expanding)
+        self.intensityPlotWidget.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
+                                               QtWidgets.QSizePolicy.Policy.Expanding)
 
         self.oscilloscopePlot = pg.PlotWidget(self.oscilloscopePlotWidget)
         self.oscilloscopePlot.setLabel('left', 'Амплитуда', 'V')
@@ -308,152 +252,9 @@ class MainWindow(QMainWindow, Design):
 
         oscilloscope_layout = QtWidgets.QVBoxLayout(self.oscilloscopePlotWidget)
         oscilloscope_layout.addWidget(self.oscilloscopePlot)
-    
+
         intensity_layout = QtWidgets.QVBoxLayout(self.intensityPlotWidget)
         intensity_layout.addWidget(self.intensityPlot)
-
-    def _connect_signals(self):
-        self.wavemeterConnectButton.clicked.connect(
-            lambda: self.start_thread(EquipmentThreads.wavemeter_connect, self.sm, 
-                                    button=self.wavemeterConnectButton, 
-                                    progress_message="Подключение измерителя длины волны...")
-        )
-        self.energymeterConnectButton.clicked.connect(
-            lambda: self.start_thread(EquipmentThreads.energymeter_connect, self.sm,
-                                    button=self.energymeterConnectButton, 
-                                    progress_message="Подключение энергомера...")
-        )
-        self.motorConnectButton.clicked.connect(
-            lambda: self.start_thread(EquipmentThreads.motor_connect, self.sm,
-                                    button=self.motorConnectButton, 
-                                    progress_message="Подключение мотора...")
-        )
-        self.motorConnectButtonSecond.clicked.connect(
-            lambda: self.start_thread(EquipmentThreads.motor_connect_second, self.sm,
-                                    button=self.motorConnectButtonSecond, 
-                                    progress_message="Подключение мотора 2...")
-        )
-        self.oscilloscopeConnectButton.clicked.connect(
-            lambda: self.start_thread(EquipmentThreads.oscilloscope_connect, self.sm,
-                                    button=self.oscilloscopeConnectButton, 
-                                    progress_message="Подключение осциллографа...")
-        )
-        
-        self.GoSteps_MotorX.clicked.connect(
-            lambda: self.start_thread(EquipmentThreads.go_by_steps_motorX, self.sm, 
-                                    self.Steps_MotorX.value(),
-                                    button=self.GoSteps_MotorX,
-                                    progress_message="Движение мотором X...")
-        )
-        self.GoSteps_MotorZ.clicked.connect(
-            lambda: self.start_thread(EquipmentThreads.go_by_steps_motorZ, self.sm,
-                                    self.Steps_MotorZ.value(),
-                                    button=self.GoSteps_MotorZ,
-                                    progress_message="Движение мотором Z...")
-        )
-        self.goHomeButton.clicked.connect(
-            lambda: self.start_thread(EquipmentThreads.go_home_motors, self.sm,
-                                    self.UseOPOLazerRadioButton.isChecked(),
-                                    self.UseDyeLazerRadioButton.isChecked(),
-                                    button=self.goHomeButton, 
-                                    progress_message="Возврат моторов в начальное положение...")
-        )
-        self.goToPushButton.clicked.connect(
-            lambda: self.start_thread(EquipmentThreads.goto_wavelength, self.sm,
-                                    self.goToSpinBox.value(), 
-                                    self.UseDyeLazerRadioButton.isChecked(),
-                                    button=self.goToPushButton, 
-                                    progress_message="Перемещение на длину волны...")
-        )
-        self.goToPushButtonSecond.clicked.connect(
-            lambda: self.start_thread(EquipmentThreads.goto_wavelength_by_motor, self.sm,
-                                    self.goToSpinBoxSecond.value(),
-                                    self.EnergyAccurace.value() / 1000,
-                                    button=self.goToPushButtonSecond, 
-                                    progress_message="Перемещение motor 2...")
-        )
-        
-        self.recalibrateButton.clicked.connect(
-            lambda: self.start_thread(EquipmentThreads.recalibrate, self.sm,
-                                    self.wavemeterWavelengthLineEdit_2.text(),
-                                    self.calibrationWavelengthLineEdit_2.text(),
-                                    button=self.recalibrateButton, 
-                                    progress_message="Перекалибровка...")
-        )
-        
-        self.Potok.clicked.connect(self.connect_all_bronkhorst)
-
-        self.HeBox.valueChanged.connect(lambda val: self.set_bronkhorst_setpoint('he', val))
-        self.O2Box.valueChanged.connect(lambda val: self.set_bronkhorst_setpoint('hebar', val))
-        self.O2XeHeBox.valueChanged.connect(lambda val: self.set_bronkhorst_setpoint('o2', val))
-        self.HebarBox.valueChanged.connect(lambda val: self.set_bronkhorst_setpoint('o2xe', val))
-
-        self.getSpectrumPushButton.clicked.connect(self.get_spectrum)
-        self.getEnergyProfilePushButton.clicked.connect(self.get_energy)
-        self.plotFullSpectrumButton.clicked.connect(self.plot_spectrum_from_integration)
-        self.loadOscilloscopeFileButton.clicked.connect(self.load_oscilloscope_file)
-
-        self.leftBoundarySpinBox.valueChanged.connect(self.leftBoundaryLine.setValue)
-        self.rightBoundarySpinBox.valueChanged.connect(self.rightBoundaryLine.setValue)
-        self.leftBoundaryLine.sigPositionChanged.connect(self.on_left_boundary_changed)
-        self.rightBoundaryLine.sigPositionChanged.connect(self.on_right_boundary_changed)
-        self.leftBoundarySpinBox.valueChanged.connect(self.update_integration)
-        self.rightBoundarySpinBox.valueChanged.connect(self.update_integration)
-        self.baselineComboBox.currentIndexChanged.connect(self.update_integration)
-
-    def start_thread(self, target_function, *args, button=None, progress_message="Выполнение..."):
-        if button:
-            button.setEnabled(False)
-            self.current_button = button
-            
-        self.progressBar.setVisible(True)
-        self.progressBar.setRange(0, 0)
-        self.cancelButton.setVisible(True)
-        self.warningWindowLineEdit.setText(progress_message)
-        
-        thread = GenericThread(target_function, *args)
-        thread.progress_signal.connect(self.warningWindowLineEdit.setText)
-        thread.error_signal.connect(lambda error: self.on_thread_error(error, button))
-        thread.finished_signal.connect(
-            lambda result: self.on_thread_finished(result, button, target_function.__name__)
-        )
-        thread.start()
-        
-        self.current_thread = thread
-
-    def on_thread_error(self, error_message, button=None):
-        self.progressBar.setVisible(False)
-        self.cancelButton.setVisible(False)
-        if button:
-            button.setEnabled(True)
-        self.current_button = None
-        self.current_thread = None
-        self.warningWindowLineEdit.setText(f"Ошибка: {error_message}")
-
-    def on_thread_finished(self, result, button, method_name):
-        self.progressBar.setVisible(False)
-        self.cancelButton.setVisible(False)
-        
-        if button:
-            button.setEnabled(True)
-        self.current_button = None
-        self.current_thread = None
-            
-        if result:
-            self.warningWindowLineEdit.setText(str(result))
-            
-        if method_name == "wavemeter_connect" and self.sm.wavemeter.is_connected:
-            self.wavemeterConnectButton.setStyleSheet("background-color: green;")
-        elif method_name == "energymeter_connect" and self.sm.energymeter.is_connected:
-            self.energymeterConnectButton.setStyleSheet("background-color: green;")
-        elif method_name == "motor_connect" and self.sm.printer.is_connected:
-            self.motorConnectButton.setStyleSheet("background-color: green;")
-        elif method_name == "motor_connect_second" and self.sm.motor.is_connected:
-            self.motorConnectButtonSecond.setStyleSheet("background-color: green;")
-        elif method_name == "oscilloscope_connect" and self.sm.oscilloscope.is_connected:
-            self.oscilloscopeConnectButton.setStyleSheet("background-color: green;")
-        elif method_name == "go_home_motors":
-            self.goHomeButton.setStyleSheet("background-color: green;")
 
     def calculate_integral(self, x, y):
         left_bound = self.leftBoundarySpinBox.value()
@@ -463,31 +264,27 @@ class MainWindow(QMainWindow, Design):
 
     def update_integration(self):
         if hasattr(self, 'current_x') and hasattr(self, 'current_y'):
-            baseline_type = self.baselineComboBox.currentText()
             intensity = self.calculate_integral(self.current_x, self.current_y)
             self.plot_baseline_if_needed()
+            baseline_type = self.baselineComboBox.currentText()
             self.warningWindowLineEdit.setText(f"Интеграл: {intensity:.6e} (baseline: {baseline_type})")
 
     def plot_baseline_if_needed(self):
         if hasattr(self, 'baseline_curve'):
             self.oscilloscopePlot.removeItem(self.baseline_curve)
-        
         left_bound = self.leftBoundarySpinBox.value()
         right_bound = self.rightBoundarySpinBox.value()
         baseline_type = self.baselineComboBox.currentText()
-        
         mask = (self.current_x >= left_bound) & (self.current_x <= right_bound)
         x_filtered = self.current_x[mask]
         y_filtered = self.current_y[mask]
-        
         if len(x_filtered) == 0:
             return
-
         baseline = DataProcessor._calculate_baseline(x_filtered, y_filtered, baseline_type)
         if baseline is not None:
             self.baseline_curve = self.oscilloscopePlot.plot(
-                x_filtered, baseline, 
-                pen=pg.mkPen('r', style=pg.QtCore.Qt.PenStyle.DashLine)
+                x_filtered, baseline,
+                pen=pg.mkPen('r', style=QtCore.Qt.PenStyle.DashLine)
             )
 
     def load_oscilloscope_file(self):
@@ -495,12 +292,9 @@ class MainWindow(QMainWindow, Design):
             file_path, _ = QtWidgets.QFileDialog.getOpenFileName(
                 self, "Выберите файл осциллографа", "", "Text Files (*.txt);;All Files (*)"
             )
-            
             if not file_path:
                 return
-
             x_data, y_data, wavelength = DataProcessor.load_oscilloscope_data(file_path)
-
             self.current_x = x_data
             self.current_y = y_data
             self.current_oscilloscope_data = (x_data, y_data, wavelength)
@@ -514,10 +308,9 @@ class MainWindow(QMainWindow, Design):
 
             self.set_auto_plot_bounds(x_data, y_data)
             self.set_smart_integration_bounds(x_data, y_data)
-            
+
             filename = os.path.basename(file_path)
             self.warningWindowLineEdit.setText(f"Файл загружен: {filename}, λ={wavelength} нм")
-            
         except Exception as e:
             self.warningWindowLineEdit.setText(str(e))
 
@@ -528,16 +321,12 @@ class MainWindow(QMainWindow, Design):
 
     def set_smart_integration_bounds(self, x_data, y_data):
         left_bound, right_bound = DataProcessor.get_smart_integration_bounds(x_data, y_data)
-        
         self.leftBoundarySpinBox.blockSignals(True)
         self.rightBoundarySpinBox.blockSignals(True)
-        
         self.leftBoundarySpinBox.setValue(left_bound)
         self.rightBoundarySpinBox.setValue(right_bound)
-        
         self.leftBoundarySpinBox.blockSignals(False)
         self.rightBoundarySpinBox.blockSignals(False)
-        
         self.leftBoundaryLine.setValue(left_bound)
         self.rightBoundaryLine.setValue(right_bound)
 
@@ -556,25 +345,26 @@ class MainWindow(QMainWindow, Design):
         self.update_integration()
 
     @pyqtSlot()
-    def get_spectrum(self) -> None:
+    def get_spectrum(self):
         if not self.sm.oscilloscope.is_connected:
             self.warningWindowLineEdit.setText("Осциллограф не подключен!")
             return
         if not self.filenameLineEdit.text():
             self.warningWindowLineEdit.setText("Пустое имя файла!")
             return
-        if self.experiment_thread and self.experiment_thread.isRunning():
+        if self.current_worker and self.current_worker.isRunning():
             self.warningWindowLineEdit.setText("Эксперимент уже выполняется")
             return
-
 
         self.getSpectrumPushButton.setEnabled(False)
         self.getEnergyProfilePushButton.setEnabled(False)
         self.progressBar.setVisible(True)
-        self.progressBar.setRange(0, 0)  
+        self.progressBar.setRange(0, 0)
         self.cancelButton.setVisible(True)
-    
-        kwargs = {  
+
+        use_opo = self.UseOPOLazerRadioButton.isChecked()
+        method_name = "get_spectrum_by_motor" if use_opo else "get_spectrum"
+        params = {
             'wavelength_min': self.wavelengthStartSpinBox.value(),
             'wavelength_max': self.wavelengthEndSpinBox.value(),
             'average_count': self.averageCountSpinBox.value(),
@@ -582,36 +372,17 @@ class MainWindow(QMainWindow, Design):
             'folder': self.folderLineEdit.text(),
             'inspect_energy': self.InspecEnergy.isChecked(),
             'energy_limit': self.EnergyAccurace.value() / 1000,
-            'use_opo': self.UseOPOLazerRadioButton.isChecked()
         }
 
-        self.experiment_thread = ExperimentThread(self.sm, "spectrum", **kwargs)
-        self.experiment_thread.finished_signal.connect(self.on_experiment_finished)
-        self.experiment_thread.progress_signal.connect(self.warningWindowLineEdit.setText)
-        self.experiment_thread.error_signal.connect(self.on_experiment_error)
-        self.experiment_thread.pause_requested.connect(self.on_pause_requested)
-        self.experiment_thread.start()
+        self.current_worker = ExperimentWorker(self.sm, method_name, params)
+        self.current_worker.progress.connect(self.warningWindowLineEdit.setText)
+        self.current_worker.error.connect(self.on_experiment_error)
+        self.current_worker.finished.connect(self.on_experiment_finished)
+        self.current_worker.pause_requested.connect(self.on_pause_requested)
+        self.current_worker.start()
 
-    def on_pause_requested(self, message):
-        print("on_pause_requested вызван")
-        reply = QMessageBox.question(
-            self,
-            "Пауза",
-            message,
-            QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel
-        )
-        if reply == QMessageBox.StandardButton.Ok:
-            print("нажато OK, вызываем resume")
-            self.experiment_thread.resume()
-        else:
-            print("нажато Cancel")
-            self.experiment_thread.terminate()
-            self.experiment_thread.wait()
-            self.warningWindowLineEdit.setText("Эксперимент прерван пользователем")
-            self.on_experiment_finished()
-            
     @pyqtSlot()
-    def get_energy(self) -> None:
+    def get_energy(self):
         if not self.sm.printer.is_connected:
             self.warningWindowLineEdit.setText("Мотор не подключен!")
             return
@@ -621,28 +392,36 @@ class MainWindow(QMainWindow, Design):
         if not self.filenameLineEdit.text():
             self.warningWindowLineEdit.setText("Пустое имя файла!")
             return
+        if self.current_worker and self.current_worker.isRunning():
+            self.warningWindowLineEdit.setText("Эксперимент уже выполняется")
+            return
 
         self.getEnergyProfilePushButton.setEnabled(False)
         self.progressBar.setVisible(True)
         self.progressBar.setRange(0, 0)
         self.cancelButton.setVisible(True)
-        
-        kwargs = {
+
+        use_opo = self.UseOPOLazerRadioButton.isChecked()
+        if use_opo:
+            method_name = "get_energy_profile_by_motor"
+        else:
+            method_name = "get_energy_profile"
+
+        params = {
             'wavelength_min': self.wavelengthStartSpinBox.value(),
             'wavelength_max': self.wavelengthEndSpinBox.value(),
             'average_count': self.averageCountSpinBox.value(),
             'wavelength_step': self.wavelengthStepSpinBox.value(),
             'folder': self.folderLineEdit.text(),
             'first_harmonic_energy': self.FirstHarmonicEnergy.isChecked(),
-            'energy_limit': self.EnergyAccurace.value(),
-            'use_opo': self.UseOPOLazerRadioButton.isChecked()
+            'energy_limit': self.EnergyAccurace.value() / 1000,
         }
-        
-        self.experiment_thread = ExperimentThread(self.sm, "energy", **kwargs)
-        self.experiment_thread.finished_signal.connect(self.on_experiment_finished)
-        self.experiment_thread.progress_signal.connect(self.warningWindowLineEdit.setText)
-        self.experiment_thread.error_signal.connect(self.on_experiment_error)
-        self.experiment_thread.start()
+
+        self.current_worker = ExperimentWorker(self.sm, method_name, params)
+        self.current_worker.progress.connect(self.warningWindowLineEdit.setText)
+        self.current_worker.error.connect(self.on_experiment_error)
+        self.current_worker.finished.connect(self.on_experiment_finished)
+        self.current_worker.start()
 
     @pyqtSlot()
     def plot_spectrum_from_integration(self):
@@ -653,14 +432,13 @@ class MainWindow(QMainWindow, Design):
                     self.warningWindowLineEdit.setText("Укажите корректный путь к папке!")
                     return
                 self.current_folder_path = folder_path
-            if self.file_processing_thread and self.file_processing_thread.isRunning():
+            if self.current_worker and self.current_worker.isRunning():
                 self.warningWindowLineEdit.setText("Обработка файлов уже выполняется")
                 return
 
             left_bound = self.leftBoundarySpinBox.value()
             right_bound = self.rightBoundarySpinBox.value()
             baseline_type = self.baselineComboBox.currentText()
-            
             if left_bound >= right_bound:
                 self.warningWindowLineEdit.setText("Левая граница должна быть меньше правой!")
                 return
@@ -670,33 +448,45 @@ class MainWindow(QMainWindow, Design):
             self.progressBar.setRange(0, 0)
             self.cancelButton.setVisible(True)
 
-            self.file_processing_thread = FileProcessingThread(
-                DataProcessor,  
-                self.current_folder_path, left_bound, right_bound, baseline_type
-            )
-            self.file_processing_thread.finished_signal.connect(self.on_spectrum_processed)
-            self.file_processing_thread.progress_signal.connect(self.warningWindowLineEdit.setText)
-            self.file_processing_thread.error_signal.connect(self.on_experiment_error)
-            self.file_processing_thread.start()
-            
+            def process_files():
+                return DataProcessor.process_spectrum_files(
+                    self.current_folder_path, left_bound, right_bound, baseline_type
+                )
+
+            self.current_worker = SimpleWorker(process_files)
+            self.current_worker.finished.connect(self.on_spectrum_processed)
+            self.current_worker.error.connect(self.on_experiment_error)
+            self.current_worker.start()
+
         except Exception as e:
             self.warningWindowLineEdit.setText(f"Ошибка: {str(e)}")
 
-    @pyqtSlot()
+    def on_pause_requested(self, message):
+        reply = QMessageBox.question(
+            self, "Пауза", message,
+            QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel
+        )
+        if reply == QMessageBox.StandardButton.Ok:
+            self.current_worker.resume()
+        else:
+            self.current_worker.terminate()
+            self.current_worker.wait()
+            self.warningWindowLineEdit.setText("Эксперимент прерван пользователем")
+            self.on_experiment_finished()
+
     def on_experiment_finished(self):
         self.progressBar.setVisible(False)
         self.cancelButton.setVisible(False)
         self._enable_experiment_buttons()
-        self.experiment_thread = None
+        self.current_worker = None
         self.warningWindowLineEdit.setText("Эксперимент завершён!")
 
-    @pyqtSlot(list, list)
-    def on_spectrum_processed(self, wavelengths, intensities):
+    def on_spectrum_processed(self, result):
+        wavelengths, intensities = result
         self.progressBar.setVisible(False)
         self.plotFullSpectrumButton.setEnabled(True)
         self.cancelButton.setVisible(False)
-        self.file_processing_thread = None
-        
+        self.current_worker = None
         if wavelengths and intensities:
             self.intensityCurve.setData(wavelengths, intensities)
             self.intensityPlot.autoRange()
@@ -710,48 +500,248 @@ class MainWindow(QMainWindow, Design):
         self.progressBar.setVisible(False)
         self.cancelButton.setVisible(False)
         self._enable_experiment_buttons()
-        self.experiment_thread = None
+        self.current_worker = None
         self.warningWindowLineEdit.setText(f"Ошибка: {error_message}")
 
     @pyqtSlot()
     def cancel_operation(self):
-        if self.current_thread and self.current_thread.isRunning():
-            self.current_thread.terminate()
-            self.current_thread.wait()
-            if self.current_button:
-                self.current_button.setEnabled(True)
-                self.current_button = None
-            self.current_thread = None
-
-        if self.experiment_thread and self.experiment_thread.isRunning():
-            self.experiment_thread.terminate()
-            self.experiment_thread.wait()
+        if self.current_worker and self.current_worker.isRunning():
+            self.current_worker.terminate()
+            self.current_worker.wait()
+            self.current_worker = None
             self._enable_experiment_buttons()
-            self.experiment_thread = None
 
-        if self.file_processing_thread and self.file_processing_thread.isRunning():
-            self.file_processing_thread.terminate()
-            self.file_processing_thread.wait()
+        if self.simple_worker and self.simple_worker.isRunning():
+            self.simple_worker.terminate()
+            self.simple_worker.wait()
+            if self.current_blocked_button:
+                self.current_blocked_button.setEnabled(True)
+                self.current_blocked_button = None
+            self.simple_worker = None
             self.plotFullSpectrumButton.setEnabled(True)
-            self.file_processing_thread = None
 
         self.progressBar.setVisible(False)
         self.cancelButton.setVisible(False)
         self.warningWindowLineEdit.setText("Операция отменена")
 
-    def _enable_experiment_buttons(self):
-        self.getSpectrumPushButton.setEnabled(True)
-        self.getEnergyProfilePushButton.setEnabled(True)
+    def _run_simple_task(self, target, button, progress_message, success_callback=None):
+            if button:
+                button.setEnabled(False)
+                self.current_blocked_button = button
+            self.progressBar.setVisible(True)
+            self.progressBar.setRange(0, 0)
+            self.cancelButton.setVisible(True)
+            self.warningWindowLineEdit.setText(progress_message)
+            self.simple_worker = SimpleWorker(target)
+            self.simple_worker.finished.connect(lambda res: self._on_simple_finished(res, button, success_callback))
+            self.simple_worker.error.connect(lambda e: self._on_simple_error(e, button))
+            self.simple_worker.start()
 
-    def update_spectrum_display(self, x_data, y_data, wavelength):
-        self.oscilloscopeCurve.setData(x_data, y_data)
-        self.update_integration()
-        self.wavelengths.append(wavelength)
-        intensity = self.calculate_integral(x_data, y_data)
-        self.intensities.append(intensity)
-        self.intensityCurve.setData(self.wavelengths, self.intensities)
+    def _on_simple_finished(self, result, button, success_callback):
+        self.current_blocked_button = None
+        self.progressBar.setVisible(False)
+        self.cancelButton.setVisible(False)
+        if button:
+            button.setEnabled(True)
+        if result:
+            self.warningWindowLineEdit.setText(str(result))
+        if success_callback:
+            success_callback()
+        self.simple_worker = None
 
-    def update_global(self) -> None:
+    def _on_simple_error(self, error_msg, button):
+        self.current_blocked_button = None
+        self.progressBar.setVisible(False)
+        self.cancelButton.setVisible(False)
+        if button:
+            button.setEnabled(True)
+        self.warningWindowLineEdit.setText(f"Ошибка: {error_msg}")
+        self.simple_worker = None
+
+    def _connect_signals(self):
+        self.wavemeterConnectButton.clicked.connect(
+            lambda: self._run_simple_task(
+                self._connect_wavemeter,
+                self.wavemeterConnectButton,
+                "Подключение измерителя длины волны...",
+                lambda: self.wavemeterConnectButton.setStyleSheet("background-color: green;")
+            )
+        )
+        self.energymeterConnectButton.clicked.connect(
+            lambda: self._run_simple_task(
+                self._connect_energymeter,
+                self.energymeterConnectButton,
+                "Подключение энергомера...",
+                lambda: self.energymeterConnectButton.setStyleSheet("background-color: green;")
+            )
+        )
+        self.dyeLazerConnectButton.clicked.connect(
+            lambda: self._run_simple_task(
+                self._connect_motor,
+                self.dyeLazerConnectButton,
+                "Подключение мотора...",
+                lambda: self.dyeLazerConnectButton.setStyleSheet("background-color: green;")
+            )
+        )
+        self.opoLazerConnectButton.clicked.connect(
+            lambda: self._run_simple_task(
+                self._connect_motor2,
+                self.opoLazerConnectButton,
+                "Подключение мотора 2...",
+                lambda: self.opoLazerConnectButton.setStyleSheet("background-color: green;")
+            )
+        )
+        self.oscilloscopeConnectButton.clicked.connect(
+            lambda: self._run_simple_task(
+                self._connect_oscilloscope,
+                self.oscilloscopeConnectButton,
+                "Подключение осциллографа...",
+                lambda: self.oscilloscopeConnectButton.setStyleSheet("background-color: green;")
+            )
+        )
+
+        self.GoSteps_MotorX.clicked.connect(
+            lambda: self._run_simple_task(
+                lambda: self._go_motor_x(self.Steps_MotorX.value()),
+                self.GoSteps_MotorX,
+                "Движение мотором X..."
+            )
+        )
+        self.GoSteps_MotorZ.clicked.connect(
+            lambda: self._run_simple_task(
+                lambda: self._go_motor_z(self.Steps_MotorZ.value()),
+                self.GoSteps_MotorZ,
+                "Движение мотором Z..."
+            )
+        )
+        self.goHomeButton.clicked.connect(
+            lambda: self._run_simple_task(
+                self._go_home,
+                self.goHomeButton,
+                "Возврат моторов в начальное положение...",
+                lambda: self.goHomeButton.setStyleSheet("background-color: green;")
+            )
+        )
+        self.goToPushButtonDye.clicked.connect(
+            lambda: self._run_simple_task(
+                lambda: self._goto_wavelength(self.goToSpinBoxDye.value()),
+                self.goToPushButtonDye,
+                "Перемещение на длину волны..."
+            )
+        )
+        self.goToPushButtonOPO.clicked.connect(
+            lambda: self._run_simple_task(
+                lambda: self._goto_wavelength_by_motor(self.goToSpinBoxOPO.value(),
+                                                      self.EnergyAccurace.value() / 1000),
+                self.goToPushButtonOPO,
+                "Перемещение motor 2..."
+            )
+        )
+        self.recalibrateButton.clicked.connect(
+            lambda: self._run_simple_task(
+                self._recalibrate,
+                self.recalibrateButton,
+                "Перекалибровка..."
+            )
+        )
+
+        self.Potok.clicked.connect(self.connect_all_bronkhorst)
+        self.HeBox.valueChanged.connect(lambda val: self.set_bronkhorst_setpoint('he', val))
+        self.O2Box.valueChanged.connect(lambda val: self.set_bronkhorst_setpoint('hebar', val))
+        self.O2XeHeBox.valueChanged.connect(lambda val: self.set_bronkhorst_setpoint('o2', val))
+        self.HebarBox.valueChanged.connect(lambda val: self.set_bronkhorst_setpoint('o2xe', val))
+
+        self.getSpectrumPushButton.clicked.connect(self.get_spectrum)
+        self.getEnergyProfilePushButton.clicked.connect(self.get_energy)
+        self.plotFullSpectrumButton.clicked.connect(self.plot_spectrum_from_integration)
+        self.loadOscilloscopeFileButton.clicked.connect(self.load_oscilloscope_file)
+
+        self.leftBoundarySpinBox.valueChanged.connect(self.leftBoundaryLine.setValue)
+        self.rightBoundarySpinBox.valueChanged.connect(self.rightBoundaryLine.setValue)
+        self.leftBoundaryLine.sigPositionChanged.connect(self.on_left_boundary_changed)
+        self.rightBoundaryLine.sigPositionChanged.connect(self.on_right_boundary_changed)
+        self.leftBoundarySpinBox.valueChanged.connect(self.update_integration)
+        self.rightBoundarySpinBox.valueChanged.connect(self.update_integration)
+        self.baselineComboBox.currentIndexChanged.connect(self.update_integration)
+
+    def _connect_wavemeter(self):
+        self.sm.wavemeter.connect()
+        self.sm.wavemeter.is_connected = True
+        return "Измеритель длины волны подключен!"
+
+    def _connect_energymeter(self):
+        for i in range(6, 15):
+            try:
+                self.sm.energymeter.connect(i)
+                self.sm.energymeter.is_connected = True
+                return f"Энергомер подключен на COM{i}!"
+            except:
+                continue
+        raise Exception("Энергомер не подключен!")
+
+    def _connect_motor(self):
+        if self.sm.printer.connect():
+            self.sm.printer.is_connected = True
+            return "Мотор подключен!"
+        raise Exception("Мотор не подключен: сбой соединения")
+
+    def _connect_motor2(self):
+        self.sm.motor.connect()
+        self.sm.motor.is_connected = True
+        return "Motor 2 connected!"
+
+    def _connect_oscilloscope(self):
+        self.sm.oscilloscope.connect()
+        self.sm.oscilloscope.is_connected = True
+        return "Осциллограф подключен!"
+
+    def _go_motor_x(self, steps):
+        self.sm.printer.go_relative(2, steps)
+        return f"Мотор X перемещен на {steps} шагов"
+
+    def _go_motor_z(self, steps):
+        self.sm.printer.go_relative(1, steps)
+        return f"Мотор Z перемещен на {steps} шагов"
+
+    def _go_home(self):
+        if self.UseOPOLazerRadioButton.isChecked():
+            self.sm.motor.go_home(1)
+            self.sm.motor.go_home(2)
+        elif self.UseDyeLazerRadioButton.isChecked():
+            self.sm.printer.go_home(1)
+            self.sm.printer.go_home(2)
+        return "Моторы в начальном положении!"
+
+    def _goto_wavelength(self, wavelength):
+        self.sm.go_wavelength(wavelength, True)
+        return f"Перемещение на длину волны {wavelength} завершено"
+
+    def _goto_wavelength_by_motor(self, wavelength, energy_limit):
+        self.sm.go_to_wavelength_by_motor(wavelength, energy_limit)
+        return "Перемещение motor 2 завершено"
+
+    def _recalibrate(self):
+        real_text = self.wavemeterWavelengthLineEdit_2.text()
+        cal_text = self.calibrationWavelengthLineEdit_2.text()
+        if not self.sm.wavemeter.is_connected or not self.sm.motor.is_connected:
+            raise Exception("Оборудование не подключено!")
+        if real_text in ['under', 'over'] or cal_text == 'no calibration here':
+            raise Exception("Некорректные данные для калибровки")
+        real_wl = int(float(real_text) * 1000)
+        cal_wl = int(float(cal_text) * 1000)
+        diff = real_wl - cal_wl
+        with open("full_calibration_OPO.txt", 'r') as f:
+            lines = f.readlines()
+        with open("temp_calibration_OPO.txt", 'w') as f:
+            for line in lines:
+                parts = line.strip().split('\t')
+                wl = (int(float(parts[0].replace(',', '.')) * 1000) + diff) / 1000
+                f.write(f"{str(wl)[:7]}\t{parts[1]}\t{parts[2]}\n")
+        os.remove('full_calibration_OPO.txt')
+        os.rename('temp_calibration_OPO.txt', 'full_calibration_OPO.txt')
+        return "Перекалибровка завершена"
+
+    def update_global(self):
         self.pushButton.setText("Random button")
         n = random.random()
         if n < 0.33:
@@ -760,108 +750,60 @@ class MainWindow(QMainWindow, Design):
             self.pushButton.setStyleSheet("background-color: yellow;")
         else:
             self.pushButton.setStyleSheet("background-color: blue;")
-
         if self.sm.wavemeter.is_connected:
             wavelength = str(self.sm.wavemeter.get_wavelength(force=True))[:7]
             self.wavemeterWavelengthLineEdit.setText(wavelength)
             self.wavemeterWavelengthLineEdit_2.setText(wavelength)
-
-    def real_talk(self) -> None:
-        self.pushButton.setText("Clicked!")
 
     @pyqtSlot()
     def change_frequency(self):
         pass
 
     @pyqtSlot()
-    def change_refresh_rate(self) -> None:
+    def change_refresh_rate(self):
         self.timer.setInterval(self.refreshRateSpinBox.value())
 
     @pyqtSlot()
-    def show_warning_message(self, message: str) -> None:
+    def show_warning_message(self, message: str):
         self.warningWindowLineEdit.setText(message)
         self.warningWindowLineEdit.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
 
     def translate_to_wavelength(self, x: int) -> str:
-        if (self.UseDyeLazerRadioButton.isChecked() == 1):
-            file = open("full_calibration.txt", 'r')
-        elif (self.UseOPOLazerRadioButton.isChecked() == 1):
-            file = open("full_calibration_OPO.txt", 'r')
-        for line in file:
-            motor_1 = int(line.strip().split('\t')[2])
-            if motor_1 == x:
-                file.close()
-                return (line.strip().split('\t')[0].replace(',', '.'))
-        file.close()
+        if self.UseDyeLazerRadioButton.isChecked():
+            fname = "full_calibration.txt"
+        elif self.UseOPOLazerRadioButton.isChecked():
+            fname = "full_calibration_OPO.txt"
+        else:
+            return "нет калибровки"
+        with open(fname, 'r') as file:
+            for line in file:
+                motor_1 = int(line.strip().split('\t')[2])
+                if motor_1 == x:
+                    return line.strip().split('\t')[0].replace(',', '.')
         return "нет калибровки"
 
-    def spinboxes_limits_init(self) -> None:
+    def spinboxes_limits_init(self):
         k = 0
-        if (self.UseDyeLazerRadioButton.isChecked() == 1):
-            file = open("full_calibration.txt", 'r')
-            for line in file:
-                wavelength = (line.strip().split('\t')[0].replace(',', '.'))[:7]
-                if k == 0:
-                    self.goToSpinBox.setMinimum(float(wavelength))
-                    self.wavelengthStartSpinBox.setMinimum(float(wavelength))
-                    self.wavelengthEndSpinBox.setMinimum(float(wavelength))
-                    k+=1
-            self.goToSpinBox.setMaximum(float(wavelength))
-            self.wavelengthStartSpinBox.setMaximum(float(wavelength))
-            self.wavelengthEndSpinBox.setMaximum(float(wavelength))
-            file.close()
-        elif (self.UseOPOLazerRadioButton.isChecked() == 1):
-            file = open("full_calibration_OPO.txt", 'r')
-            for line in file:
-                wavelength = (line.strip().split('\t')[0].replace(',', '.'))[:7]
-                if k == 0:
-                    self.goToSpinBoxSecond.setMinimum(float(wavelength))
-                    self.wavelengthStartSpinBox.setMinimum(float(wavelength))
-                    self.wavelengthEndSpinBox.setMinimum(float(wavelength))
-                    k+=1
-            self.goToSpinBoxSecond.setMaximum(float(wavelength))
-            self.wavelengthStartSpinBox.setMaximum(float(wavelength))
-            self.wavelengthEndSpinBox.setMaximum(float(wavelength))
-            file.close()
-    
-    def go_relative_with_check(self, id: int, steps: int, target_wavelenght: float):
-        step_number = 1
-        if(abs(steps) <= 4000 and id !=1):
-            step_number = 5
-        elif (abs(steps) > 4000 and id !=1 and abs(steps) <= 12000): 
-            step_number = 20
-        elif(abs(steps) > 12000 and id !=1):
-            step_number = 50
-        if not self.sm.printer.is_connected:
-            print("Устройство не подключено!")
+        if self.UseDyeLazerRadioButton.isChecked():
+            fname = "full_calibration.txt"
+            target_box = self.goToSpinBoxDye
+        elif self.UseOPOLazerRadioButton.isChecked():
+            fname = "full_calibration_OPO.txt"
+            target_box = self.goToSpinBoxOPO
+        else:
             return
-        step_tmp = steps/step_number
-        
-        while (abs(step_tmp) <= abs(steps)):
-            mm_distance = -(steps/step_number) * self.sm.printer.mm_to_steps
-            axis = "Z" if id == 1 else "X"
-            self.sm.printer.set_position(axis, mm_distance, speed=50, relative=True)
-            if (abs(step_tmp) > 5000):
-                time.sleep(3.5)
-            if (abs(step_tmp) > 1800):
-                time.sleep(2.2)
-            elif(abs(step_tmp) > 750):
-                time.sleep(1.75)
-            elif(abs(step_tmp) > 350):
-                time.sleep(0.9)
-            else:
-                time.sleep(0.2)
-            current_wavelenght = self.sm.wavemeter.get_wavelength()
-            if (abs(target_wavelenght - current_wavelenght) < 0.5 and abs(target_wavelenght - current_wavelenght) > 0.1):
-                break
-            step_tmp += steps/step_number
-    
-    def get_average_wavelength(self):
-        average_energy = 0
-        for i in range(4):
-            average_energy += self.sm.wavemeter.get_wavelength()
-            time.sleep(0.2)
-        return average_energy / 4
+        with open(fname, 'r') as file:
+            for line in file:
+                wavelength = float(line.strip().split('\t')[0].replace(',', '.'))
+                if k == 0:
+                    target_box.setMinimum(wavelength)
+                    self.wavelengthStartSpinBox.setMinimum(wavelength)
+                    self.wavelengthEndSpinBox.setMinimum(wavelength)
+                    k += 1
+            target_box.setMaximum(wavelength)
+            self.wavelengthStartSpinBox.setMaximum(wavelength)
+            self.wavelengthEndSpinBox.setMaximum(wavelength)
+
 
 if __name__ == '__main__':
     app = QApplication(sys.argv)

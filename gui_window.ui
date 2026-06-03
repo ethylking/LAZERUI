@@ -109,7 +109,7 @@
                  </widget>
                 </item>
                 <item>
-                 <widget class="QPushButton" name="motorConnectButton">
+                 <widget class="QPushButton" name="dyeLazerConnectButton">
                   <property name="enabled">
                    <bool>true</bool>
                   </property>
@@ -119,7 +119,7 @@
                  </widget>
                 </item>
                 <item>
-                 <widget class="QPushButton" name="motorConnectButtonSecond">
+                 <widget class="QPushButton" name="opoLazerConnectButton">
                   <property name="enabled">
                    <bool>true</bool>
                   </property>
@@ -558,7 +558,7 @@
                        </widget>
                       </item>
                       <item>
-                       <widget class="QDoubleSpinBox" name="goToSpinBox">
+                       <widget class="QDoubleSpinBox" name="goToSpinBoxDye">
                         <property name="decimals">
                          <number>3</number>
                         </property>
@@ -577,7 +577,7 @@
                        </widget>
                       </item>
                       <item>
-                       <widget class="QPushButton" name="goToPushButton">
+                       <widget class="QPushButton" name="goToPushButtonDye">
                         <property name="enabled">
                          <bool>true</bool>
                         </property>
@@ -605,7 +605,7 @@
                        </widget>
                       </item>
                       <item>
-                       <widget class="QDoubleSpinBox" name="goToSpinBoxSecond">
+                       <widget class="QDoubleSpinBox" name="goToSpinBoxOPO">
                         <property name="decimals">
                          <number>3</number>
                         </property>
@@ -624,7 +624,7 @@
                        </widget>
                       </item>
                       <item>
-                       <widget class="QPushButton" name="goToPushButtonSecond">
+                       <widget class="QPushButton" name="goToPushButtonOPO">
                         <property name="enabled">
                          <bool>true</bool>
                         </property>
