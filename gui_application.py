@@ -96,7 +96,7 @@ class MainWindow(QMainWindow, Design):
 
     def _setup_ui(self):
         self.setWindowTitle("Autospectromizer")
-        self.show_warning_message('нет сообщений')
+        self.show_warning_message('no messages')
 
         buttons = [
             self.wavemeterConnectButton,
@@ -397,6 +397,7 @@ class MainWindow(QMainWindow, Design):
             return
 
         self.getEnergyProfilePushButton.setEnabled(False)
+        self.getSpectrumPushButton.setEnabled(False)
         self.progressBar.setVisible(True)
         self.progressBar.setRange(0, 0)
         self.cancelButton.setVisible(True)
@@ -404,18 +405,26 @@ class MainWindow(QMainWindow, Design):
         use_opo = self.UseOPOLazerRadioButton.isChecked()
         if use_opo:
             method_name = "get_energy_profile_by_motor"
+            params = {
+                'wavelength_min': self.wavelengthStartSpinBox.value(),
+                'wavelength_max': self.wavelengthEndSpinBox.value(),
+                'average_count': self.averageCountSpinBox.value(),
+                'wavelength_step': self.wavelengthStepSpinBox.value(),
+                'folder': self.folderLineEdit.text(),
+                'first_harmonic_energy': self.FirstHarmonicEnergy.isChecked(),
+                'energy_limit': self.EnergyAccurace.value() / 1000,
+            }
         else:
             method_name = "get_energy_profile"
-
-        params = {
-            'wavelength_min': self.wavelengthStartSpinBox.value(),
-            'wavelength_max': self.wavelengthEndSpinBox.value(),
-            'average_count': self.averageCountSpinBox.value(),
-            'wavelength_step': self.wavelengthStepSpinBox.value(),
-            'folder': self.folderLineEdit.text(),
-            'first_harmonic_energy': self.FirstHarmonicEnergy.isChecked(),
-            'energy_limit': self.EnergyAccurace.value() / 1000,
-        }
+            params = {
+                'wavelength_min': self.wavelengthStartSpinBox.value(),
+                'wavelength_max': self.wavelengthEndSpinBox.value(),
+                'average_count': self.averageCountSpinBox.value(),
+                'wavelength_step': self.wavelengthStepSpinBox.value(),
+                'folder': self.folderLineEdit.text(),
+                'first_harmonic_energy': self.FirstHarmonicEnergy.isChecked(),
+                'energy_limit': self.EnergyAccurace.value() / 1000,
+            }
 
         self.current_worker = ExperimentWorker(self.sm, method_name, params)
         self.current_worker.progress.connect(self.warningWindowLineEdit.setText)
@@ -467,16 +476,19 @@ class MainWindow(QMainWindow, Design):
             QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel
         )
         if reply == QMessageBox.StandardButton.Ok:
-            self.current_worker.resume()
+            if self.current_worker:
+                self.current_worker.resume()
         else:
-            self.current_worker.terminate()
-            self.current_worker.wait()
+            # Отмена из паузы — останавливаем
+            if self.current_worker:
+                self.current_worker.stop()
             self.warningWindowLineEdit.setText("Эксперимент прерван пользователем")
-            self.on_experiment_finished()
 
     def on_experiment_finished(self):
         self.progressBar.setVisible(False)
         self.cancelButton.setVisible(False)
+        self.getSpectrumPushButton.setEnabled(True)
+        self.getEnergyProfilePushButton.setEnabled(True)
         self.current_worker = None
         self.warningWindowLineEdit.setText("Эксперимент завершён!")
 
@@ -498,29 +510,27 @@ class MainWindow(QMainWindow, Design):
     def on_experiment_error(self, error_message):
         self.progressBar.setVisible(False)
         self.cancelButton.setVisible(False)
+        self.getSpectrumPushButton.setEnabled(True)
+        self.getEnergyProfilePushButton.setEnabled(True)
         self.current_worker = None
         self.warningWindowLineEdit.setText(f"Ошибка: {error_message}")
 
     @pyqtSlot()
     def cancel_operation(self):
         if self.current_worker and self.current_worker.isRunning():
-            self.current_worker.terminate()
-            self.current_worker.wait()
-            self.current_worker = None
-
+            self.current_worker.stop()
 
         if self.simple_worker and self.simple_worker.isRunning():
             self.simple_worker.terminate()
             self.simple_worker.wait()
+            self.simple_worker = None
             if self.current_blocked_button:
                 self.current_blocked_button.setEnabled(True)
                 self.current_blocked_button = None
-            self.simple_worker = None
             self.plotFullSpectrumButton.setEnabled(True)
 
         self.progressBar.setVisible(False)
         self.cancelButton.setVisible(False)
-        self.warningWindowLineEdit.setText("Операция отменена")
 
     def _run_simple_task(self, target, button, progress_message, success_callback=None):
             if button:
