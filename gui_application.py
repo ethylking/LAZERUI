@@ -9,6 +9,7 @@ from spectramaker import Spectramaker
 from utils.math.data_processor import DataProcessor
 import os
 from devices.brokhorst_controller import BronkhorstController
+from devices.bnc505_controller import BNC505Controller
 import time
 
 from threads.workers import ExperimentWorker, SimpleWorker
@@ -20,6 +21,7 @@ class MainWindow(QMainWindow, Design):
     def __init__(self):
         super().__init__()
         self.sm = Spectramaker()
+        self.bnc505 = BNC505Controller(port='COM22')
 
         self.setupUi(self)
         self._init_ui_components()
@@ -104,6 +106,7 @@ class MainWindow(QMainWindow, Design):
             self.dyeLazerConnectButton,
             self.opoLazerConnectButton,
             self.oscilloscopeConnectButton,
+            self.bncConnectButton,
             self.Potok
         ]
         for button in buttons:
@@ -120,6 +123,14 @@ class MainWindow(QMainWindow, Design):
         self.rightBoundarySpinBox.setDecimals(9)
         self.rightBoundarySpinBox.setSingleStep(1e-7)
 
+        self.bncDelaySpinBox.setDecimals(6)
+        self.bncDelaySpinBox.setRange(0.0, 1000000.0)
+        self.bncDelaySpinBox.setSingleStep(0.1)
+
+        self.bncWidthSpinBox.setDecimals(6)
+        self.bncWidthSpinBox.setRange(0.0, 1000000.0)
+        self.bncWidthSpinBox.setSingleStep(0.1)
+
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.update_global)
         self.setMinimumSize(400, 400)
@@ -134,6 +145,28 @@ class MainWindow(QMainWindow, Design):
         self.cancelButton.setVisible(False)
 
         self.spinboxes_limits_init()
+        self.browseFolderButton = QtWidgets.QPushButton("Choose folder...")
+        self.browseFolderButton.setMaximumWidth(90)
+        self.browseFolderButton.clicked.connect(self._browse_folder)
+
+        parent = self.folderLineEdit.parentWidget()
+        layout = parent.layout() if parent else None
+        if isinstance(layout, QtWidgets.QFormLayout):
+            layout.addRow(self.browseFolderButton)
+        elif layout is not None:
+            layout.addWidget(self.browseFolderButton)
+
+    def _browse_folder(self):
+        start_dir = self.folderLineEdit.text().strip()
+        if not start_dir or not os.path.isdir(start_dir):
+            start_dir = os.path.join(os.path.expanduser("~"), "Desktop")
+
+        folder = QtWidgets.QFileDialog.getExistingDirectory(
+            self, "Choose folder for results", start_dir
+        )
+        if folder:
+            self.folderLineEdit.setText(folder)
+
 
     def connect_all_bronkhorst(self):
         devices_config = [
@@ -228,27 +261,44 @@ class MainWindow(QMainWindow, Design):
 
 
     def _setup_plots(self):
+        pg.setConfigOptions(background='w', foreground='k', antialias=True)
         self.oscilloscopePlotWidget.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
                                                   QtWidgets.QSizePolicy.Policy.Expanding)
         self.intensityPlotWidget.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
                                                QtWidgets.QSizePolicy.Policy.Expanding)
 
         self.oscilloscopePlot = pg.PlotWidget(self.oscilloscopePlotWidget)
-        self.oscilloscopePlot.setLabel('left', 'Амплитуда', 'V')
-        self.oscilloscopePlot.setLabel('bottom', 'Время', 's')
-        self.oscilloscopePlot.showGrid(x=True, y=True, alpha=0.3)
-        self.oscilloscopeCurve = self.oscilloscopePlot.plot(pen='g')
+        self.oscilloscopePlot.setLabel('left', 'Amplitude', 'V')
+        self.oscilloscopePlot.setLabel('bottom', 'Time', 's')
+        self.oscilloscopePlot.showGrid(x=True, y=True, alpha=0.4)
+        self.oscilloscopeCurve = self.oscilloscopePlot.plot(
+            pen=pg.mkPen("#239400", width=2.9, cosmetic=True)
+        )
 
-        self.leftBoundaryLine = pg.InfiniteLine(pos=0, angle=90, pen='r', movable=True)
-        self.rightBoundaryLine = pg.InfiniteLine(pos=0, angle=90, pen='r', movable=True)
+        self.leftBoundaryLine = pg.InfiniteLine(
+            pos=0, angle=90,
+            pen=pg.mkPen('#d00000', width=2, style=QtCore.Qt.PenStyle.DashLine),
+            movable=True,
+        )
+        self.rightBoundaryLine = pg.InfiniteLine(
+            pos=0, angle=90,
+            pen=pg.mkPen('#d00000', width=2, style=QtCore.Qt.PenStyle.DashLine),
+            movable=True,
+        )
         self.oscilloscopePlot.addItem(self.leftBoundaryLine)
         self.oscilloscopePlot.addItem(self.rightBoundaryLine)
 
         self.intensityPlot = pg.PlotWidget(self.intensityPlotWidget)
-        self.intensityPlot.setLabel('left', 'Интенсивность', 'a.u.')
-        self.intensityPlot.setLabel('bottom', 'Длина волны', 'nm')
-        self.intensityPlot.showGrid(x=True, y=True, alpha=0.3)
-        self.intensityCurve = self.intensityPlot.plot(pen='b', symbol='o', symbolSize=5)
+        self.intensityPlot.setLabel('left', 'Intencity', 'a.u.')
+        self.intensityPlot.setLabel('bottom', 'Wavelength', 'nm')
+        self.intensityPlot.showGrid(x=True, y=True, alpha=0.4)
+        self.intensityCurve = self.intensityPlot.plot(
+            pen=pg.mkPen('#0b50c8', width=2.2, cosmetic=True),
+            symbol='o',
+            symbolSize=8,
+            symbolPen=pg.mkPen('#0b50c8', width=1.5),
+            symbolBrush=pg.mkBrush('#0b50c8'),
+        )
 
         oscilloscope_layout = QtWidgets.QVBoxLayout(self.oscilloscopePlotWidget)
         oscilloscope_layout.addWidget(self.oscilloscopePlot)
@@ -301,10 +351,9 @@ class MainWindow(QMainWindow, Design):
             self.current_folder_path = os.path.dirname(file_path)
             self.folderLineEdit.setText(self.current_folder_path)
 
-            self.oscilloscopePlot.clear()
-            self.oscilloscopeCurve = self.oscilloscopePlot.plot(x_data, y_data, pen='g')
-            self.oscilloscopePlot.addItem(self.leftBoundaryLine)
-            self.oscilloscopePlot.addItem(self.rightBoundaryLine)
+            self.oscilloscopeCurve.setData(x_data, y_data)
+            self.oscilloscopePlot.addItem(self.leftBoundaryLine, ignoreExists=True)
+            self.oscilloscopePlot.addItem(self.rightBoundaryLine, ignoreExists=True)
 
             self.set_auto_plot_bounds(x_data, y_data)
             self.set_smart_integration_bounds(x_data, y_data)
@@ -356,6 +405,15 @@ class MainWindow(QMainWindow, Design):
             self.warningWindowLineEdit.setText("Эксперимент уже выполняется")
             return
 
+        folder = self.folderLineEdit.text().strip()
+        if not folder:
+            folder = QtWidgets.QFileDialog.getExistingDirectory(
+                self, "Choose folder for results"
+            )
+            if not folder:
+                self.warningWindowLineEdit.setText("Папка не выбрана!")
+                return
+            self.folderLineEdit.setText(folder)
         self.getSpectrumPushButton.setEnabled(False)
         self.getEnergyProfilePushButton.setEnabled(False)
         self.progressBar.setVisible(True)
@@ -369,7 +427,7 @@ class MainWindow(QMainWindow, Design):
             'wavelength_max': self.wavelengthEndSpinBox.value(),
             'average_count': self.averageCountSpinBox.value(),
             'wavelength_step': self.wavelengthStepSpinBox.value(),
-            'folder': self.folderLineEdit.text(),
+            'folder': folder,
             'inspect_energy': self.InspecEnergy.isChecked(),
             'energy_limit': self.EnergyAccurace.value() / 1000,
         }
@@ -395,6 +453,15 @@ class MainWindow(QMainWindow, Design):
         if self.current_worker and self.current_worker.isRunning():
             self.warningWindowLineEdit.setText("Эксперимент уже выполняется")
             return
+        folder = self.folderLineEdit.text().strip()
+        if not folder:
+            folder = QtWidgets.QFileDialog.getExistingDirectory(
+                self, "Choose folder for results"
+            )
+            if not folder:
+                self.warningWindowLineEdit.setText("Папка не выбрана!")
+                return
+            self.folderLineEdit.setText(folder)
 
         self.getEnergyProfilePushButton.setEnabled(False)
         self.getSpectrumPushButton.setEnabled(False)
@@ -410,7 +477,7 @@ class MainWindow(QMainWindow, Design):
                 'wavelength_max': self.wavelengthEndSpinBox.value(),
                 'average_count': self.averageCountSpinBox.value(),
                 'wavelength_step': self.wavelengthStepSpinBox.value(),
-                'folder': self.folderLineEdit.text(),
+                'folder': folder,
                 'first_harmonic_energy': self.FirstHarmonicEnergy.isChecked(),
                 'energy_limit': self.EnergyAccurace.value() / 1000,
             }
@@ -652,6 +719,17 @@ class MainWindow(QMainWindow, Design):
                 "Перекалибровка..."
             )
         )
+        self.bncConnectButton.clicked.connect(
+            lambda: self._run_simple_task(
+                self._connect_bnc,
+                self.bncConnectButton,
+                "Подключение BNC 505...",
+                lambda: self.bncConnectButton.setStyleSheet("background-color: green;")
+            )
+        )
+        self.setBncDelayButton.clicked.connect(self._set_bnc_delay)
+        self.setBncWidthButton.clicked.connect(self._set_bnc_width)
+        self.bncStateCheckBox.stateChanged.connect(self._set_bnc_state)
 
         self.Potok.clicked.connect(self.connect_all_bronkhorst)
         self.HeBox.valueChanged.connect(lambda val: self.set_bronkhorst_setpoint('he', val))
@@ -812,6 +890,43 @@ class MainWindow(QMainWindow, Design):
             self.wavelengthStartSpinBox.setMaximum(wavelength)
             self.wavelengthEndSpinBox.setMaximum(wavelength)
 
+    def _connect_bnc(self):
+        if self.bnc505.connect():
+            return "BNC 505 успешно подключен!"
+        raise Exception("Не удалось подключиться к BNC 505")
+
+    def _set_bnc_delay(self):
+        if not self.bnc505.is_connected:
+            self.warningWindowLineEdit.setText("BNC 505 не подключен!")
+            return
+        try:
+            val_us = self.bncDelaySpinBox.value()
+            self.bnc505.set_delay(4, val_us * 1e-6)
+            self.warningWindowLineEdit.setText(f"Задержка BNC установлена: {val_us} мкс")
+        except Exception as e:
+            self.warningWindowLineEdit.setText(f"Ошибка BNC: {e}")
+
+    def _set_bnc_width(self):
+        if not self.bnc505.is_connected:
+            self.warningWindowLineEdit.setText("BNC 505 не подключен!")
+            return
+        try:
+            val_us = self.bncWidthSpinBox.value()
+            self.bnc505.set_width(4, val_us * 1e-6)
+            self.warningWindowLineEdit.setText(f"Ширина BNC установлена: {val_us} мкс")
+        except Exception as e:
+            self.warningWindowLineEdit.setText(f"Ошибка BNC: {e}")
+
+    def _set_bnc_state(self, state):
+        if not self.bnc505.is_connected:
+            return
+        try:
+            is_enabled = bool(state)
+            self.bnc505.set_state(4, is_enabled)
+            status = "ВКЛ" if is_enabled else "ВЫКЛ"
+            self.warningWindowLineEdit.setText(f"Канал 4 BNC: {status}")
+        except Exception as e:
+            self.warningWindowLineEdit.setText(f"Ошибка BNC: {e}")
 
 if __name__ == '__main__':
     app = QApplication(sys.argv)

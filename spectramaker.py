@@ -3,6 +3,7 @@ from typing import Optional, Callable
 
 import os
 import time
+import math
 
 class Spectramaker:
     def __init__(self):
@@ -11,12 +12,62 @@ class Spectramaker:
         self.wavemeter = self.devicesUtils.wavemeter
         self.energymeter = self.devicesUtils.energymeter
         self.oscilloscope = self.devicesUtils.oscilloscope
+        self.bnc = self.devicesUtils.bnc
+        self.potokomer = self.devicesUtils.potokomer
         self.motor = self.devicesUtils.motor
         self.max_wavelength = self.devicesUtils.max_wavelength
         self.step = self.devicesUtils.step
         self.frequency = self.devicesUtils.frequency
 
-    def go_wavelength(self, wavelength_goal: float, using_BBO_motor: bool, stop_check_callback: Optional[Callable[[], bool]] = None) -> None:
+    def go_wavelength(self, wavelength_goal: float, using_BBO_motor: bool,
+                  stop_check_callback: Optional[Callable[[], bool]] = None) -> None:
+        if not self.printer.is_connected:
+            print("Принтер не подключен!")
+            return
+
+        current_wavelength = self.wavemeter.get_wavelength()
+        if not isinstance(current_wavelength, float):
+            print("Некорректное значение длины волны!")
+            return
+
+        diff = abs(wavelength_goal - current_wavelength)
+
+        if diff > 1.0:
+            if diff > 4.0:
+                n = int(math.ceil(diff / 4.0))
+            else:
+                n = int(math.ceil(diff))
+            n = max(2, n)
+
+            print(f"Дробим шаг {diff:.2f} нм на {n} подшагов")
+            for i in range(n):
+                if stop_check_callback and stop_check_callback():
+                    print("Перемещение по длине волны прервано")
+                    return
+
+                cur = self.wavemeter.get_wavelength()
+                if not isinstance(cur, float):
+                    time.sleep(0.5)
+                    cur = self.wavemeter.get_wavelength()
+                    if not isinstance(cur, float):
+                        continue
+
+                remaining = wavelength_goal - cur
+                if abs(remaining) < 0.01:
+                    return
+
+                sub_goal = cur + remaining / (n - i)
+                self._go_wavelength_single(sub_goal, using_BBO_motor, stop_check_callback)
+
+                if stop_check_callback and stop_check_callback():
+                    return
+            return
+
+        self._go_wavelength_single(wavelength_goal, using_BBO_motor, stop_check_callback)
+
+
+    def _go_wavelength_single(self, wavelength_goal: float, using_BBO_motor: bool,
+                          stop_check_callback: Optional[Callable[[], bool]] = None) -> None:
         if not self.printer.is_connected:
             print("Принтер не подключен!")
             return
@@ -34,18 +85,22 @@ class Spectramaker:
                 motor_1_steps = int(parts[1])
                 motor_2_steps = int(parts[2])
                 calibration_data.append((wavelength, motor_1_steps, motor_2_steps))
+
         x_steps = 0
         z_steps = 0
         current_steps_1 = 0
         current_steps_2 = 0
         target_steps_1 = 0
         target_steps_2 = 0
-        found_current = False
-        found_target = False
-        while (abs(wavelength_goal - current_wavelength) > 0.01):
+
+        while abs(wavelength_goal - current_wavelength) > 0.01:
             if stop_check_callback and stop_check_callback():
                 print("Перемещение по длине волны прервано")
                 return
+
+            found_current = False
+            found_target = False
+
             for wavelength_val, steps_1, steps_2 in calibration_data:
                 if abs(wavelength_val - current_wavelength) < 0.001:
                     current_steps_1 = steps_1
@@ -56,33 +111,34 @@ class Spectramaker:
                     target_steps_2 = steps_2
                     found_target = True
 
-            if not found_current or not found_target:
-                print("Текущая или целевая длина волны не найдена в калибровочном файле!")
-                return
-
             z_steps = target_steps_1 - current_steps_1
             x_steps = target_steps_2 - current_steps_2
 
-            if z_steps != 0 and using_BBO_motor == True:
+            if z_steps != 0 and using_BBO_motor:
                 self.printer.go_relative(1, z_steps)
             if x_steps != 0:
                 self.devicesUtils.go_relative_with_check(2, x_steps, wavelength_goal)
-            x_steps = 0
-            z_steps = 0
-            if(z_steps > 400 or x_steps > 600):
+
+            if abs(z_steps) > 400 or abs(x_steps) > 600:
                 time.sleep(5)
             else:
                 time.sleep(2)
-            while (True):
+
+            while True:
                 if stop_check_callback and stop_check_callback():
                     print("Ожидание стабилизации длины волны прервано")
                     return
                 current_wavelength = self.wavemeter.get_wavelength()
                 time.sleep(0.5)
                 wavelength_tmp = self.wavemeter.get_wavelength()
-                if (type(current_wavelength) == float and type(wavelength_tmp) == float and abs(wavelength_tmp - current_wavelength) < 0.01):
+                if (isinstance(current_wavelength, float)
+                        and isinstance(wavelength_tmp, float)
+                        and abs(wavelength_tmp - current_wavelength) < 0.01):
+                    current_wavelength = wavelength_tmp
                     break
-        print(f"Перемещение на длину волны {wavelength_goal}: Z-мотор на {z_steps} шагов, X-мотор на {x_steps} шагов")
+
+        print(f"Перемещение на длину волны {wavelength_goal}: "
+            f"Z-мотор на {z_steps} шагов, X-мотор на {x_steps} шагов")
 
     def get_spectrum(self,
                 progress_callback: Optional[Callable[[str], None]] = None,
@@ -105,9 +161,8 @@ class Spectramaker:
             print("Осциллограф не подключен!")
             return
 
-        dropboxFolder = f"C:\\Users\\219-PC\\Dropbox\\МФД\\Vladislav\\Изопрен\\Масс-спектры\\бутадиен\\{folder}"
-        if not os.path.isdir(dropboxFolder):
-            os.mkdir(dropboxFolder)
+        spectrumFolder = folder
+        os.makedirs(spectrumFolder, exist_ok=True)
 
         self.oscilloscope.set_acquire_average_mode()
         self.oscilloscope.set_acquire_count(average_count)
@@ -124,8 +179,8 @@ class Spectramaker:
                 motor_2_steps = int(parts[2])
                 calibration_data.append((wavelength, motor_1_steps, motor_2_steps))
 
-        file_cal = open(f'{dropboxFolder}\\calibration_file.txt', 'w')
-        res_file = open(f'{dropboxFolder}\\{wavelength_min}-{wavelength_max}_energy_profile.txt', 'w')
+        file_cal = open(f'{spectrumFolder}\\calibration_file.txt', 'w')
+        res_file = open(f'{spectrumFolder}\\{wavelength_min}-{wavelength_max}_energy_profile.txt', 'w')
         target_wavelength = wavelength_min
 
         while (target_wavelength >= wavelength_min and target_wavelength <= (wavelength_max + 0.001)):
@@ -152,7 +207,7 @@ class Spectramaker:
             time.sleep(1)
             self.oscilloscope.run_acquision()
             wavelength_str = str(current_wavelenght)[:7].replace('.', ',')
-            self.oscilloscope.save_file(f'{dropboxFolder}\\{wavelength_str}.txt')
+            self.oscilloscope.save_file(f'{spectrumFolder}\\{wavelength_str}.txt')
             energy = self.energymeter.get_average_energy(20) * 1000
             if inspect_energy != 0:
                 res_file.write(f'{wavelength_str}\t{energy}\n')
@@ -180,8 +235,7 @@ class Spectramaker:
             print("Энергомер не подключен!")
             return
 
-        if not os.path.isdir(folder):
-            os.mkdir(folder)
+        os.makedirs(folder, exist_ok=True)
 
         calibration_data = []
         with open(f'full_calibration.txt', 'r') as file:
@@ -451,7 +505,8 @@ class Spectramaker:
         first_harmonic_energy = kwargs.get('first_harmonic_energy', 0)
         energy_limit = kwargs.get('energy_limit', 0.00003)
 
-        dropboxFolder = f"C:\\Users\\219-PC\\Desktop\\спектртест\\{folder}"
+        dropboxFolder = folder
+        os.makedirs(dropboxFolder, exist_ok=True)
         if not os.path.isdir(dropboxFolder):
             os.mkdir(dropboxFolder)
 
@@ -536,7 +591,6 @@ class Spectramaker:
                 time.sleep(2)
 
     def get_energy_profile_by_motor(self, n) -> None:
-        # Этот метод вызывается без воркера, оставляем без изменений
         file_1 = open(f'spectrum_5\\energy_profile.txt', 'w')
         file = open('spectrum_5\\calibration_file.txt', 'r')
         self.motor.go_home(1)
