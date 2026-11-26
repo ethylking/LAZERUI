@@ -198,10 +198,17 @@ class Spectramaker:
                 progress_callback(f"Настройка {target_wavelength} нм")
 
             self.energymeter.set_wavelength(target_wavelength/2)
+            tmp_setPoint = self.potokomer.get_setpoint_value()
+            self.potokomer.set_setpoint_value(0.0)
+            self.bnc.set_state(0)
             self.go_wavelength(target_wavelength, True, stop_check_callback=stop_check_callback)
             if stop_check_callback and stop_check_callback():
+                self.potokomer.set_setpoint_value(tmp_setPoint)
+                self.bnc.set_state(1)
                 break
             self.devicesUtils.energy_peak_check(energy_limit)
+            self.potokomer.set_setpoint_value(tmp_setPoint)
+            self.bnc.set_state(1)
             print(f"Перемещение на длину волны {target_wavelength} успешно")
             current_wavelenght = self.wavemeter.get_wavelength()
             time.sleep(1)
@@ -482,12 +489,17 @@ class Spectramaker:
             self.motor.go_relative(2, step_z)
             time.sleep(0.1)
 
-        # Финальная проверка: если длина волны убежала, повторяем всё сначала
         if abs(self.wavemeter.get_wavelength() - wavelength) > 0.1:
+            tmp_setPoint = self.potokomer.get_setpoint_value()
+            self.potokomer.set_setpoint_value(0.0)
+            self.bnc.set_state(0)
             self.go_to_wavelength_by_motor(wavelength, energy_limit,
                                         progress_callback=progress_callback,
                                         pause_check_callback=pause_check_callback,
                                         stop_check_callback=stop_check_callback)
+
+            self.potokomer.set_setpoint_value(tmp_setPoint)
+            self.bnc.set_state(1)
         return step_z
 
     def get_spectrum_by_motor(self,
